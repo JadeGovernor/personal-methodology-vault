@@ -31,7 +31,7 @@ type PositionedNode = {
 type Transform = { x: number; y: number; scale: number }
 
 const RADII = [38, 21, 14, 10]
-const ROOT_EDGE_LENGTHS = [148, 208, 278]
+const ROOT_EDGE_LENGTHS = [65, 195, 350]
 const BRANCH_EDGE_LENGTHS = [124, 156, 188]
 const Y_GAP = 42
 
