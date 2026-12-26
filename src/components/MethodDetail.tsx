@@ -88,7 +88,7 @@ export function MethodDetail({ methods, selectedId, onSelect, onCreate }: Props)
         <p>
           {methods.length
             ? '查看它的完整路径、思考顺序、必查项，以及在这个体系中的位置。'
-            : '你可以先在右边问一句，或者和 AI 聊几轮，把模糊的想法整理成可编辑的提案。'}
+            : '你可以从底部打开方法助手，问一句，或者和整理助手聊几轮，把模糊的想法整理成可编辑的提案。'}
         </p>
         {methods.length === 0 ? (
           <button type="button" className="button button-primary" onClick={onCreate}>
