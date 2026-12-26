@@ -97,7 +97,7 @@ export function MethodDetail({ methods, selectedId, onSelect, onCreate }: Props)
         ) : (
           <div className="detail-empty-tip">
             <Lightbulb size={16} />
-            也可以直接向右侧 AI 提问，答案会把你带回命中的方法。
+            也可以从底部打开方法助手，答案会把你带回命中的方法。
           </div>
         )}
       </section>

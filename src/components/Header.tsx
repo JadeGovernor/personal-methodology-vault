@@ -5,7 +5,7 @@ import {
   Network,
   MonitorDown,
   Settings2,
-  Sparkles,
+  SquarePen,
 } from 'lucide-react'
 import type { Health, View } from '../types'
 import { cn } from '../utils'
@@ -26,7 +26,7 @@ const navItems: Array<{
   icon: typeof Network
 }> = [
   { id: 'knowledge', label: '知识地图', icon: Network },
-  { id: 'create', label: '方法论创建', icon: Sparkles },
+  { id: 'create', label: '方法论创建', icon: SquarePen },
   { id: 'history', label: '记录', icon: History },
   { id: 'approvals', label: '审批记录', icon: ClipboardCheck },
 ]

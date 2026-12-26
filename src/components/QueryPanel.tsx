@@ -9,13 +9,14 @@ import {
   FileSearch,
   FileText,
   ListChecks,
+  Lightbulb,
   LoaderCircle,
   MapPin,
   Plus,
   Search,
   ShieldAlert,
-  Sparkles,
   User,
+  X,
 } from 'lucide-react'
 import { api } from '../api'
 import type {
@@ -29,6 +30,8 @@ import { cn, formatDateTime, pathLabel } from '../utils'
 type Mode = 'ask' | 'check'
 
 type Props = {
+  initialMode?: Mode
+  onClose?: () => void
   onFocusNode: (id: string) => void
   onCreateMethod: () => void
   onConversationChanged: () => void
@@ -120,7 +123,7 @@ function FindingList({
               )}
               {item.suggestion && (
                 <div className="finding-suggestion">
-                  <Sparkles size={15} />
+                  <Lightbulb size={15} />
                   <p>{item.suggestion}</p>
                 </div>
               )}
@@ -149,11 +152,13 @@ function FindingList({
 }
 
 export function QueryPanel({
+  initialMode = 'ask',
+  onClose,
   onFocusNode,
   onCreateMethod,
   onConversationChanged,
 }: Props) {
-  const [mode, setMode] = useState<Mode>('ask')
+  const [mode, setMode] = useState<Mode>(initialMode)
   const [activeIds, setActiveIds] = useState<Record<Mode, string | null>>({
     ask: localStorage.getItem(conversationKey('ask')),
     check: localStorage.getItem(conversationKey('check')),
@@ -267,14 +272,26 @@ export function QueryPanel({
           <span className="eyebrow">知识检索</span>
           <h2>问出你的方法</h2>
         </div>
-        <button
-          type="button"
-          className="button button-quiet button-small"
-          onClick={startNew}
-          disabled={!activeId && messages.length === 0}
-        >
-          <Plus size={15} /> 新提问
-        </button>
+        <div className="query-header-actions">
+          <button
+            type="button"
+            className="button button-quiet button-small"
+            onClick={startNew}
+            disabled={!activeId && messages.length === 0}
+          >
+            <Plus size={15} /> 新提问
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              className="icon-button query-inline-close"
+              onClick={onClose}
+              aria-label="关闭"
+            >
+              <X size={18} />
+            </button>
+          )}
+        </div>
       </div>
       <div className="segmented query-segmented" role="tablist">
         <button
@@ -428,7 +445,7 @@ export function QueryPanel({
                     {(metadata.extraSuggestions || []).length > 0 && (
                       <section className="extra-suggestions">
                         <header>
-                          <Sparkles size={16} /> 方法库之外的补充建议
+                          <Lightbulb size={16} /> 方法库之外的补充建议
                         </header>
                         {(metadata.extraSuggestions || []).map((item, index) => (
                           <p key={index}>{item}</p>

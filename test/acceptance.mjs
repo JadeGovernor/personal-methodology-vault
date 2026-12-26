@@ -340,6 +340,7 @@ try {
     if (message.type() === 'error') browserErrors.push(message.text())
   })
   await freshPage.goto(`${base}/#/knowledge`, { waitUntil: 'networkidle' })
+  await freshPage.getByTestId('open-query-sheet').click()
   await freshPage.getByTestId('query-input').fill('产品需求文档怎么写')
   await freshPage.getByTestId('query-submit').click()
   await freshPage.locator('[data-testid="query-answer-lookup"]').waitFor()
@@ -364,6 +365,7 @@ try {
     '点击来源应打开正式原文',
   )
 
+  await freshPage.getByTestId('open-query-sheet').click()
   await freshPage.getByRole('button', { name: '新提问' }).click()
   await freshPage.getByTestId('query-input').fill('如何筹办海外展会并安排展位')
   await freshPage.getByTestId('query-submit').click()
@@ -385,6 +387,8 @@ try {
     '待审批新版不能出现在已批准检索里',
   )
   await freshPage.reload({ waitUntil: 'networkidle' })
+  await freshPage.getByTestId('open-query-sheet').click()
+  await freshPage.locator('.query-answer.is-not-found').waitFor()
   check(
     (await freshPage.locator('.query-answer.is-not-found').count()) === 1,
     '刷新后问答记录应能恢复',
@@ -504,6 +508,7 @@ try {
     (await freshPage.locator('.method-detail').innerText()).includes('看核心指标'),
     '地图新路径下仍能打开原方法内容',
   )
+  await freshPage.getByTestId('open-query-sheet').click()
   await freshPage.getByTestId('query-input').fill('上线复盘怎么做')
   await freshPage.getByTestId('query-submit').click()
   await freshPage.locator('[data-testid="query-answer-lookup"]').waitFor()

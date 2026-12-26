@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ClipboardList,
   CornerDownLeft,
-  Crown,
   FileEdit,
   History,
   Lightbulb,
@@ -15,10 +14,11 @@ import {
   LoaderCircle,
   MapPin,
   MessageSquarePlus,
+  PanelRightClose,
+  PenLine,
   Plus,
   Send,
   ShieldCheck,
-  Sparkles,
   Split,
   User,
 } from 'lucide-react'
@@ -80,6 +80,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
   const [drawerProposal, setDrawerProposal] = useState<Proposal | null>(null)
   const [error, setError] = useState('')
   const [busyDirectId, setBusyDirectId] = useState<string | null>(null)
+  const [approvalOpen, setApprovalOpen] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
 
@@ -156,6 +157,10 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
     })
     return () => cancelAnimationFrame(frame)
   }, [messages, sending])
+
+  useEffect(() => {
+    if (pending.length > 0) setApprovalOpen(true)
+  }, [pending.length])
 
   useEffect(() => {
     if (!drawerProposal) return
@@ -312,19 +317,36 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
   const currentConversation = conversations.find((item) => item.id === selectedId)
 
   return (
-    <main className="create-layout">
+    <main
+      className={cn(
+        'create-layout',
+        pending.length > 0 && approvalOpen ? 'is-inspector-open' : 'is-quiet',
+      )}
+    >
       <section className="chat-panel panel">
         <header className="chat-header">
           <div className="chat-title-block">
             <span className="chat-orb">
-              <Sparkles size={19} />
+              <PenLine size={18} />
             </span>
             <div>
               <span className="eyebrow">边聊边梳理</span>
-              <h1>和 AI 一起整理方法</h1>
+              <h1>把想法整理成方法</h1>
             </div>
           </div>
           <div className="conversation-controls">
+            {pending.length > 0 && (
+              <button
+                type="button"
+                className={cn('pending-trigger', approvalOpen && 'is-active')}
+                onClick={() => setApprovalOpen((value) => !value)}
+                data-testid="pending-trigger"
+              >
+                <ClipboardList size={15} />
+                待审批
+                <span>{pending.length}</span>
+              </button>
+            )}
             <div className="conversation-select">
               <History size={15} />
               <select
@@ -356,7 +378,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
           <p>
             {currentConversation
               ? currentConversation.title
-              : '想到了什么就直接说，不必先整理格式。AI 会参考当前正式树提出归属建议。'}
+              : '想到了什么就直接说，不必先整理格式。整理助手会参考当前正式树提出归属建议。'}
           </p>
           <span className="approval-reminder">
             <ShieldCheck size={14} /> 写入前必须由你批准
@@ -376,7 +398,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
               <span className="eyebrow">从一个想法开始</span>
               <h2>你怎么想，就怎么说</h2>
               <p>
-                可以只说出一个大概，和 AI 多聊几轮；也可以直接粘贴一份草稿或混杂的旧笔记。
+                可以只说出一个大概，和整理助手多聊几轮；也可以直接粘贴一份草稿或混杂的旧笔记。
                 在右侧批准之前，任何内容都不会进入正式树。
               </p>
               <div className="starter-list">
@@ -486,13 +508,14 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
                 ) : (
                   <Send size={16} />
                 )}
-                发送给 AI
+                发送
               </button>
             </div>
           </div>
         </div>
       </section>
 
+      {pending.length > 0 && approvalOpen && (
       <aside className="approval-panel panel">
         <header className="approval-header">
           <div>
@@ -502,7 +525,14 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
             </h2>
           </div>
           <div className="approval-header-mark">
-            <Crown size={20} />
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setApprovalOpen(false)}
+              aria-label="收起待审批"
+            >
+              <PanelRightClose size={18} />
+            </button>
           </div>
         </header>
         <div className="approval-helper">
@@ -615,6 +645,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
           )}
         </div>
       </aside>
+      )}
 
       <ProposalDrawer
         proposal={drawerProposal}
