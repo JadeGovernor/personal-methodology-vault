@@ -1,0 +1,47 @@
+{
+  "id": "./",
+  "name": "个人方法论库",
+  "short_name": "方法论库",
+  "description": "把认可的思考顺序、步骤和必查项留在自己的方法论树里。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#f1eee6",
+  "theme_color": "#294ba4",
+  "orientation": "any",
+  "categories": ["productivity", "education"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "方法论创建",
+      "short_name": "创建",
+      "url": "./#/create"
+    },
+    {
+      "name": "工作记录",
+      "short_name": "记录",
+      "url": "./#/history"
+    }
+  ]
+}

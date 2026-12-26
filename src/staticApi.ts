@@ -1,0 +1,2026 @@
+import type {
+  ApprovalLog,
+  CheckFinding,
+  Conversation,
+  Entry,
+  Health,
+  HistoryEvent,
+  Message,
+  MethodContent,
+  MethodNode,
+  NodeSnapshot,
+  NodeVersion,
+  Proposal,
+  ProposalAction,
+  SourceReference,
+} from './types'
+import { searchApproved, sourceReference } from './staticRetrieval'
+
+const DB_NAME = 'personal-methodology-vault'
+const DB_STORE = 'app'
+const STATE_KEY = 'state-v1'
+
+export class StaticHttpError extends Error {
+  status: number
+  data: unknown
+
+  constructor(message: string, status = 400, data: unknown = { error: message }) {
+    super(message)
+    this.name = 'StaticHttpError'
+    this.status = status
+    this.data = data
+  }
+}
+
+type StoredNode = Omit<MethodNode, 'path'>
+type ModelMode = 'auto' | 'demo' | 'deepseek'
+type ModelSettings = {
+  mode: ModelMode
+  apiKey: string
+  model: string
+  baseUrl: string
+}
+
+type StaticState = {
+  schema: 1
+  nodes: StoredNode[]
+  nodeVersions: NodeVersion[]
+  conversations: Conversation[]
+  messages: Message[]
+  proposals: Proposal[]
+  approvalLogs: ApprovalLog[]
+  events: HistoryEvent[]
+  model: ModelSettings
+}
+
+const EMPTY_CONTENT: MethodContent = {
+  whenToUse: '',
+  coreLogic: '',
+  steps: [],
+  pitfalls: [],
+  checks: [],
+  examples: [],
+}
+
+const uid = (prefix: string) => `${prefix}${crypto.randomUUID()}`
+const now = () => new Date().toISOString()
+const clone = <T>(value: T): T => structuredClone(value)
+
+function defaultState(): StaticState {
+  return {
+    schema: 1,
+    nodes: [],
+    nodeVersions: [],
+    conversations: [],
+    messages: [],
+    proposals: [],
+    approvalLogs: [],
+    events: [],
+    model: {
+      mode: 'auto',
+      apiKey: '',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com',
+    },
+  }
+}
+
+let statePromise: Promise<StaticState> | null = null
+let dbPromise: Promise<IDBDatabase> | null = null
+
+function openDatabase() {
+  if (!dbPromise) {
+    dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, 1)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE)
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error || new Error('无法打开浏览器本地数据库'))
+    })
+  }
+  return dbPromise
+}
+
+async function idbGet<T>(key: string): Promise<T | undefined> {
+  const db = await openDatabase()
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(DB_STORE, 'readonly').objectStore(DB_STORE).get(key)
+    request.onsuccess = () => resolve(request.result as T | undefined)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function idbPut(key: string, value: unknown) {
+  const db = await openDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const request = db.transaction(DB_STORE, 'readwrite').objectStore(DB_STORE).put(value, key)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function getState() {
+  if (!statePromise) {
+    statePromise = idbGet<StaticState>(STATE_KEY).then((saved) => {
+      const initial = defaultState()
+      if (!saved) return initial
+      return {
+        ...initial,
+        ...saved,
+        model: { ...initial.model, ...saved.model },
+      }
+    })
+  }
+  return statePromise
+}
+
+async function persist(state: StaticState) {
+  await idbPut(STATE_KEY, state)
+}
+
+function asString(value: unknown) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function normalizeEntries(value: unknown, allowRequired = false): Entry[] {
+  if (!Array.isArray(value)) return []
+  const result: Entry[] = []
+  for (const item of value) {
+    const text = typeof item === 'string' ? item.trim() : asString((item as Entry)?.text)
+    if (!text) continue
+    const entry: Entry = {
+      id: asString((item as Entry)?.id) || uid('item_'),
+      text: text.slice(0, 5000),
+    }
+    if (allowRequired) entry.required = (item as Entry)?.required !== false
+    result.push(entry)
+  }
+  return result
+}
+
+function normalizeContent(value: unknown): MethodContent {
+  const input = (value && typeof value === 'object' ? value : {}) as Partial<MethodContent>
+  return {
+    whenToUse: asString(input.whenToUse).slice(0, 5000),
+    coreLogic: asString(input.coreLogic).slice(0, 10000),
+    steps: normalizeEntries(input.steps),
+    pitfalls: normalizeEntries(input.pitfalls),
+    checks: normalizeEntries(input.checks, true),
+    examples: normalizeEntries(input.examples),
+  }
+}
+
+function activeStoredNodes(state: StaticState) {
+  return state.nodes.filter((node) => node.status === 'active')
+}
+
+function getNodePath(state: StaticState, id: string) {
+  const path: Array<{ id: string; title: string }> = []
+  const seen = new Set<string>()
+  let current = state.nodes.find((node) => node.id === id)
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    path.unshift({ id: current.id, title: current.title })
+    current = current.parentId
+      ? state.nodes.find((node) => node.id === current?.parentId)
+      : undefined
+  }
+  return path
+}
+
+function currentVersion(state: StaticState, nodeId: string) {
+  return state.nodeVersions
+    .filter((item) => item.nodeId === nodeId)
+    .reduce((max, item) => Math.max(max, item.version), 0)
+}
+
+function serializeNode(state: StaticState, row: StoredNode): MethodNode {
+  return {
+    ...clone(row),
+    path: getNodePath(state, row.id),
+    version: currentVersion(state, row.id),
+  }
+}
+
+function activeMethods(state: StaticState) {
+  return activeStoredNodes(state)
+    .map((node) => serializeNode(state, node))
+    .sort(
+      (a, b) =>
+        (a.parentId || '').localeCompare(b.parentId || '') ||
+        a.position - b.position ||
+        a.createdAt.localeCompare(b.createdAt),
+    )
+}
+
+function getNode(state: StaticState, id: string | null | undefined) {
+  if (!id) return null
+  const row = state.nodes.find((node) => node.id === id && node.status === 'active')
+  return row ? serializeNode(state, row) : null
+}
+
+function nodeSnapshot(node: MethodNode): NodeSnapshot {
+  return {
+    title: node.title,
+    parent_id: node.parentId,
+    position: node.position,
+    content: clone(node.content),
+  }
+}
+
+function addVersion(
+  state: StaticState,
+  nodeId: string,
+  changeType: string,
+  reason: string,
+) {
+  const node = getNode(state, nodeId)
+  if (!node) return
+  state.nodeVersions.push({
+    id: uid('ver_'),
+    nodeId,
+    version: currentVersion(state, nodeId) + 1,
+    snapshot: clone(node),
+    changeType,
+    reason,
+    createdAt: now(),
+  })
+}
+
+function addEvent(
+  state: StaticState,
+  event: Omit<HistoryEvent, 'id' | 'createdAt'>,
+) {
+  const item: HistoryEvent = { ...event, id: uid('evt_'), createdAt: now() }
+  state.events.unshift(item)
+  return item
+}
+
+function addMessage(
+  state: StaticState,
+  conversationId: string,
+  role: Message['role'],
+  content: string,
+  metadata: Message['metadata'] = {},
+) {
+  const message: Message = {
+    id: uid('msg_'),
+    conversationId,
+    role,
+    content,
+    metadata,
+    createdAt: now(),
+  }
+  state.messages.push(message)
+  const conversation = state.conversations.find((item) => item.id === conversationId)
+  if (conversation) conversation.updatedAt = message.createdAt
+  return message
+}
+
+function conversationMessageList(state: StaticState, conversationId: string, limit = 100) {
+  return state.messages
+    .filter((item) => item.conversationId === conversationId)
+    .slice(-limit)
+}
+
+function findProposal(state: StaticState, id: string) {
+  return state.proposals.find((item) => item.id === id) || null
+}
+
+function proposalContext(state: StaticState, proposal: Proposal | null) {
+  if (!proposal) return null
+  const target = getNode(state, proposal.targetNodeId)
+  const destinationId = proposal.after?.parent_id
+  const destination =
+    destinationId && !destinationId.startsWith('@proposal:')
+      ? getNode(state, destinationId)
+      : null
+  return {
+    ...clone(proposal),
+    targetPath: target?.path || proposal.before?.path || [],
+    destinationPath: destination?.path || [],
+    dependencies: proposal.dependsOn
+      .map((id) => findProposal(state, id))
+      .filter(Boolean)
+      .map((item) => ({
+        id: item!.id,
+        title: item!.title,
+        status: item!.status,
+        resultNodeId: item!.resultNodeId,
+        afterTitle: item!.after?.title,
+      })),
+  }
+}
+
+function mergeContent(base: MethodContent, patch: unknown): MethodContent {
+  if (!patch || typeof patch !== 'object') return normalizeContent(base)
+  const input = patch as Partial<MethodContent>
+  return normalizeContent({
+    whenToUse: Object.hasOwn(input, 'whenToUse') ? input.whenToUse : base.whenToUse,
+    coreLogic: Object.hasOwn(input, 'coreLogic') ? input.coreLogic : base.coreLogic,
+    steps: Object.hasOwn(input, 'steps') ? input.steps : base.steps,
+    pitfalls: Object.hasOwn(input, 'pitfalls') ? input.pitfalls : base.pitfalls,
+    checks: Object.hasOwn(input, 'checks') ? input.checks : base.checks,
+    examples: Object.hasOwn(input, 'examples') ? input.examples : base.examples,
+  })
+}
+
+function prepareProposal(
+  state: StaticState,
+  raw: Record<string, any>,
+  index: number,
+): Omit<Proposal, 'id' | 'conversationId' | 'status' | 'dependsOn' | 'resultNodeId' | 'replacesProposalId' | 'revision' | 'createdAt' | 'updatedAt' | 'decidedAt'> | null {
+  const action = asString(raw?.action).toLowerCase() as ProposalAction
+  if (!['create', 'update', 'move', 'delete', 'merge'].includes(action)) return null
+  const title = asString(raw.title).slice(0, 160) || `建议 ${index + 1}`
+  const rationale =
+    asString(raw.rationale).slice(0, 4000) ||
+    '为了让这条内容以后更容易被找回来。'
+  const rawAfter =
+    raw.after && typeof raw.after === 'object' ? (raw.after as Record<string, any>) : {}
+  const targetNodeId = asString(raw.targetNodeId || raw.target_node_id) || null
+
+  if (action === 'create') {
+    const desiredTitle = asString(rawAfter.title || raw.nodeTitle).slice(0, 200)
+    if (!desiredTitle) return null
+    return {
+      action,
+      title,
+      rationale,
+      targetNodeId: null,
+      before: null,
+      after: {
+        title: desiredTitle,
+        parent_id: asString(rawAfter.parent_id ?? raw.parentId ?? raw.parent_id) || null,
+        ...(Number.isFinite(rawAfter.position) ? { position: rawAfter.position } : {}),
+        content: normalizeContent(rawAfter.content || raw.content),
+      },
+      tempKey: raw.tempKey ? asString(raw.tempKey).slice(0, 80) : null,
+    }
+  }
+
+  const target = getNode(state, targetNodeId)
+  if (!target) return null
+  const before = nodeSnapshot(target)
+  if (action === 'update') {
+    return {
+      action,
+      title,
+      rationale,
+      targetNodeId,
+      before,
+      after: {
+        title: asString(rawAfter.title).slice(0, 200) || target.title,
+        parent_id: Object.hasOwn(rawAfter, 'parent_id')
+          ? rawAfter.parent_id
+          : Object.hasOwn(raw, 'parentId')
+            ? raw.parentId
+            : target.parentId,
+        position: Number.isFinite(rawAfter.position)
+          ? rawAfter.position
+          : target.position,
+        content: mergeContent(target.content, rawAfter.content || raw.content),
+      },
+      tempKey: null,
+    }
+  }
+  if (action === 'move') {
+    return {
+      action,
+      title,
+      rationale,
+      targetNodeId,
+      before,
+      after: {
+        ...before,
+        parent_id: Object.hasOwn(rawAfter, 'parent_id')
+          ? rawAfter.parent_id
+          : Object.hasOwn(raw, 'parentId')
+            ? raw.parentId
+            : target.parentId,
+        position: Number.isFinite(rawAfter.position)
+          ? rawAfter.position
+          : Number.isFinite(raw.position)
+            ? raw.position
+            : target.position,
+      },
+      tempKey: null,
+    }
+  }
+  if (action === 'delete') {
+    return {
+      action,
+      title,
+      rationale,
+      targetNodeId,
+      before,
+      after: { ...before, status: 'trashed' },
+      tempKey: null,
+    }
+  }
+  const sourceNodeId = asString(
+    raw.sourceNodeId || raw.source_node_id || rawAfter.source_node_id,
+  )
+  const source = getNode(state, sourceNodeId)
+  if (!source) return null
+  return {
+    action: 'merge',
+    title,
+    rationale,
+    targetNodeId,
+    before,
+    after: {
+      ...before,
+      source_node_id: source.id,
+      source_title: source.title,
+    },
+    tempKey: null,
+  }
+}
+
+function createProposalBatch(
+  state: StaticState,
+  conversationId: string,
+  rawProposals: unknown[],
+  replacesProposalId: string | null = null,
+) {
+  const prepared = rawProposals
+    .map((raw, index) => prepareProposal(state, raw as Record<string, any>, index))
+    .filter(Boolean) as Array<ReturnType<typeof prepareProposal> & object>
+  const inserted: Proposal[] = prepared.map((preparedProposal) => {
+    const timestamp = now()
+    return {
+      ...clone(preparedProposal),
+      id: uid('prop_'),
+      conversationId,
+      status: 'pending',
+      dependsOn: [],
+      resultNodeId: null,
+      replacesProposalId,
+      revision: 1,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      decidedAt: null,
+    } as Proposal
+  })
+  const tempMap = new Map(
+    inserted.filter((item) => item.tempKey).map((item) => [item.tempKey!, item.id]),
+  )
+  for (const proposal of inserted) {
+    const parentRef = proposal.after.parent_id
+    if (parentRef?.startsWith('@proposal:')) {
+      const dependency = tempMap.get(parentRef.slice('@proposal:'.length))
+      if (dependency && dependency !== proposal.id) proposal.dependsOn = [dependency]
+    }
+  }
+  state.proposals.push(...inserted)
+  return inserted
+}
+
+function updateProposalState(
+  state: StaticState,
+  id: string,
+  patch: { title?: string; rationale?: string; after?: NodeSnapshot },
+) {
+  const proposal = findProposal(state, id)
+  if (!proposal) throw new StaticHttpError('提案不存在', 404)
+  if (proposal.status !== 'pending') throw new StaticHttpError('只有待审批提案可以修改')
+  const previous = clone(proposal.after)
+  if (patch.title) proposal.title = patch.title.trim()
+  if (typeof patch.rationale === 'string') proposal.rationale = patch.rationale.trim()
+  if (patch.after) proposal.after = clone(patch.after)
+  if (proposal.action === 'create') {
+    proposal.after.content = normalizeContent(proposal.after.content)
+    if (!asString(proposal.after.title)) throw new StaticHttpError('方法标题不能为空')
+  }
+  const parentRef = proposal.after.parent_id
+  proposal.dependsOn = []
+  if (parentRef?.startsWith('@proposal:')) {
+    const key = parentRef.slice('@proposal:'.length)
+    const dependency = state.proposals.find(
+      (item) =>
+        item.conversationId === proposal.conversationId &&
+        item.tempKey === key &&
+        item.id !== proposal.id,
+    )
+    if (dependency) proposal.dependsOn = [dependency.id]
+  }
+  proposal.revision += 1
+  proposal.updatedAt = now()
+  addEvent(state, {
+    type: 'proposal_edited',
+    category: 'change',
+    summary: `修改了待审批提案「${proposal.title}」`,
+    detail: {
+      proposalId: proposal.id,
+      action: proposal.action,
+      before: previous,
+      after: proposal.after,
+      rationale: proposal.rationale,
+    },
+    conversationId: proposal.conversationId,
+    proposalId: proposal.id,
+    nodeId: null,
+  })
+  return proposal
+}
+
+function nextPosition(state: StaticState, parentId: string | null) {
+  return (
+    activeStoredNodes(state)
+      .filter((node) => node.parentId === parentId)
+      .reduce((max, node) => Math.max(max, node.position), -1) + 1
+  )
+}
+
+function resolveParentId(
+  state: StaticState,
+  parentId: string | null | undefined,
+  owner: Proposal,
+) {
+  if (!parentId) return null
+  if (parentId.startsWith('@proposal:')) {
+    const key = parentId.slice('@proposal:'.length)
+    const dependency = owner.dependsOn
+      .map((id) => findProposal(state, id))
+      .find(
+        (item) =>
+          item?.tempKey === key &&
+          item.status === 'approved' &&
+          Boolean(item.resultNodeId),
+      )
+    if (!dependency?.resultNodeId) {
+      throw new StaticHttpError('它依赖的新分支还没有批准，请先批准前置提案。', 409)
+    }
+    return dependency.resultNodeId
+  }
+  if (!getNode(state, parentId)) {
+    throw new StaticHttpError('目标所属位置已经不存在，请重新选择位置。', 409)
+  }
+  return parentId
+}
+
+function subtreeIds(state: StaticState, rootId: string) {
+  const ids = [rootId]
+  const visit = (parentId: string) => {
+    for (const child of activeStoredNodes(state).filter(
+      (node) => node.parentId === parentId,
+    )) {
+      ids.push(child.id)
+      visit(child.id)
+    }
+  }
+  visit(rootId)
+  return ids
+}
+
+function approveProposalState(state: StaticState, id: string) {
+  const proposal = findProposal(state, id)
+  if (!proposal) throw new StaticHttpError('提案不存在', 404)
+  if (proposal.status !== 'pending') throw new StaticHttpError('这条提案已经处理过了')
+  for (const dependencyId of proposal.dependsOn) {
+    const dependency = findProposal(state, dependencyId)
+    if (!dependency || dependency.status !== 'approved' || !dependency.resultNodeId) {
+      throw new StaticHttpError('它依赖的新分支还没有批准，请先批准前置提案。', 409)
+    }
+  }
+  const timestamp = now()
+  let resultNodeId = proposal.targetNodeId
+  const after = proposal.after
+
+  if (proposal.action === 'create') {
+    const parentId = resolveParentId(state, after.parent_id, proposal)
+    const node: StoredNode = {
+      id: uid('node_'),
+      parentId,
+      position: Number.isFinite(after.position)
+        ? after.position!
+        : nextPosition(state, parentId),
+      title: asString(after.title) || '未命名方法',
+      content: normalizeContent(after.content || EMPTY_CONTENT),
+      status: 'active',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      version: 0,
+    }
+    state.nodes.push(node)
+    resultNodeId = node.id
+    addVersion(state, node.id, 'create', proposal.rationale)
+  } else if (proposal.action === 'update') {
+    const row = state.nodes.find((node) => node.id === resultNodeId && node.status === 'active')
+    if (!row) throw new StaticHttpError('要修改的方法不存在')
+    const parentId = resolveParentId(
+      state,
+      Object.hasOwn(after, 'parent_id') ? after.parent_id : row.parentId,
+      proposal,
+    )
+    if (parentId && subtreeIds(state, row.id).includes(parentId)) {
+      throw new StaticHttpError('不能把一个方法放到它自己的下级。')
+    }
+    row.title = asString(after.title) || row.title
+    row.parentId = parentId
+    row.position = Number.isFinite(after.position) ? after.position! : row.position
+    row.content = normalizeContent(after.content || row.content)
+    row.updatedAt = timestamp
+    addVersion(state, row.id, 'update', proposal.rationale)
+  } else if (proposal.action === 'move') {
+    const row = state.nodes.find((node) => node.id === resultNodeId && node.status === 'active')
+    if (!row) throw new StaticHttpError('要移动的方法不存在')
+    const parentId = resolveParentId(state, after.parent_id, proposal)
+    if (parentId && subtreeIds(state, row.id).includes(parentId)) {
+      throw new StaticHttpError('不能把一个方法移动到它自己的下级。')
+    }
+    row.parentId = parentId
+    row.position = Number.isFinite(after.position)
+      ? after.position!
+      : nextPosition(state, parentId)
+    row.updatedAt = timestamp
+    addVersion(state, row.id, 'move', proposal.rationale)
+  } else if (proposal.action === 'delete') {
+    if (!resultNodeId) throw new StaticHttpError('要删除的方法不存在')
+    for (const nodeId of subtreeIds(state, resultNodeId)) {
+      const row = state.nodes.find((node) => node.id === nodeId)
+      if (!row) continue
+      row.status = 'trashed'
+      row.updatedAt = timestamp
+      addVersion(state, row.id, 'delete', proposal.rationale)
+    }
+  } else if (proposal.action === 'merge') {
+    const sourceId = after.source_node_id
+    const target = state.nodes.find((node) => node.id === resultNodeId && node.status === 'active')
+    const source = state.nodes.find((node) => node.id === sourceId && node.status === 'active')
+    if (!target || !source || !sourceId) throw new StaticHttpError('合并涉及的来源或目标已经不存在')
+    const mergeUnique = (base: Entry[], incoming: Entry[]) => {
+      const texts = new Set(base.map((item) => item.text))
+      return [...base, ...incoming.filter((item) => !texts.has(item.text))]
+    }
+    target.content = {
+      whenToUse: target.content.whenToUse || source.content.whenToUse,
+      coreLogic: target.content.coreLogic || source.content.coreLogic,
+      steps: mergeUnique(target.content.steps, source.content.steps),
+      pitfalls: mergeUnique(target.content.pitfalls, source.content.pitfalls),
+      checks: mergeUnique(target.content.checks, source.content.checks),
+      examples: mergeUnique(target.content.examples, source.content.examples),
+    }
+    target.updatedAt = timestamp
+    addVersion(state, target.id, 'merge-in', `合并自「${source.title}」`)
+    for (const nodeId of subtreeIds(state, source.id)) {
+      const row = state.nodes.find((node) => node.id === nodeId)
+      if (!row) continue
+      row.status = 'trashed'
+      row.updatedAt = timestamp
+      addVersion(state, row.id, 'merge-out', `合并至「${target.title}」`)
+    }
+  }
+
+  proposal.status = 'approved'
+  proposal.resultNodeId = resultNodeId
+  proposal.decidedAt = timestamp
+  proposal.updatedAt = timestamp
+  const snapshot = {
+    proposal: clone(proposal),
+    resultNodeId,
+    resultNode: resultNodeId ? getNode(state, resultNodeId) : null,
+  }
+  state.approvalLogs.unshift({
+    id: uid('approval_'),
+    proposalId: proposal.id,
+    decision: 'approved',
+    note: '',
+    snapshot,
+    createdAt: timestamp,
+    proposal: proposalContext(state, proposal),
+  } as ApprovalLog)
+  addEvent(state, {
+    type: 'proposal_approved',
+    category: 'approval',
+    summary: `批准并写入「${proposal.title}」`,
+    detail: {
+      proposalId: proposal.id,
+      action: proposal.action,
+      before: proposal.before,
+      after: proposal.after,
+      rationale: proposal.rationale,
+      resultNodeId,
+      resultPath: resultNodeId ? getNodePath(state, resultNodeId) : [],
+    },
+    conversationId: proposal.conversationId,
+    proposalId: proposal.id,
+    nodeId: resultNodeId,
+  })
+  return proposal
+}
+
+function rejectProposalState(state: StaticState, id: string, feedback: string) {
+  const proposal = findProposal(state, id)
+  if (!proposal) throw new StaticHttpError('提案不存在', 404)
+  if (proposal.status !== 'pending') throw new StaticHttpError('这条提案已经处理过了')
+  const note = asString(feedback)
+  if (!note) throw new StaticHttpError('请写下哪里需要修改，AI 会根据这段意见继续调整。')
+  const timestamp = now()
+  proposal.status = 'rejected'
+  proposal.decidedAt = timestamp
+  proposal.updatedAt = timestamp
+  state.approvalLogs.unshift({
+    id: uid('approval_'),
+    proposalId: proposal.id,
+    decision: 'rejected',
+    note,
+    snapshot: { proposal: clone(proposal) },
+    createdAt: timestamp,
+    proposal: proposalContext(state, proposal),
+  } as ApprovalLog)
+  addEvent(state, {
+    type: 'proposal_rejected',
+    category: 'approval',
+    summary: `退回「${proposal.title}」继续修改`,
+    detail: {
+      proposalId: proposal.id,
+      action: proposal.action,
+      feedback: note,
+      before: proposal.before,
+      after: proposal.after,
+      rationale: proposal.rationale,
+    },
+    conversationId: proposal.conversationId,
+    proposalId: proposal.id,
+    nodeId: null,
+  })
+  return proposal
+}
+
+function configuredAi(state: StaticState) {
+  const settings = state.model
+  const hasKey = Boolean(settings.apiKey.trim())
+  const resolved =
+    settings.mode === 'demo' || (settings.mode === 'auto' && !hasKey)
+      ? 'demo'
+      : 'deepseek'
+  return {
+    mode: resolved as 'demo' | 'deepseek',
+    preference: settings.mode,
+    configured: hasKey,
+    label:
+      resolved === 'demo'
+        ? '演示模式 · 本地规则'
+        : hasKey
+          ? 'DeepSeek 已配置 · 浏览器直连'
+          : 'DeepSeek 尚未配置',
+    model: settings.model || 'deepseek-chat',
+    baseUrl: (settings.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, ''),
+  }
+}
+
+function extractJson(content: string): Record<string, any> {
+  const trimmed = String(content || '').trim()
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  const candidate = fenced ? fenced[1].trim() : trimmed
+  try {
+    return JSON.parse(candidate)
+  } catch {
+    const start = candidate.indexOf('{')
+    const end = candidate.lastIndexOf('}')
+    if (start >= 0 && end > start) return JSON.parse(candidate.slice(start, end + 1))
+    throw new Error('模型返回的不是可解析的 JSON')
+  }
+}
+
+async function callDeepSeek(
+  state: StaticState,
+  messages: Array<{ role: string; content: string }>,
+  { jsonMode = true, maxTokens = 4000 } = {},
+) {
+  const config = configuredAi(state)
+  if (!state.model.apiKey.trim()) {
+    throw new Error('请先在设置里填写 DeepSeek API 密钥')
+  }
+  let response: Response
+  try {
+    response = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${state.model.apiKey.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        temperature: 0.2,
+        max_tokens: maxTokens,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }),
+      signal: AbortSignal.timeout(90000),
+    })
+  } catch (error) {
+    if ((error as Error)?.name === 'TimeoutError') {
+      throw new Error('DeepSeek 请求超时，请稍后重试')
+    }
+    throw new Error('暂时连接不上 DeepSeek，请检查网络或接口地址')
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    const detail = asString(body?.error?.message)
+    if (response.status === 401) {
+      throw new Error('DeepSeek 凭证无效，请检查浏览器里保存的 API 密钥')
+    }
+    if (response.status === 429) throw new Error('DeepSeek 请求过于频繁，请稍后再试')
+    throw new Error(
+      `DeepSeek 调用失败（${response.status}）${detail ? `：${detail.slice(0, 120)}` : ''}`,
+    )
+  }
+  const data = await response.json()
+  const content = data?.choices?.[0]?.message?.content
+  if (!content) throw new Error('DeepSeek 没有返回内容')
+  return jsonMode ? extractJson(content) : content
+}
+
+function compactContent(content: MethodContent) {
+  const text = (value: string, max: number) => String(value || '').slice(0, max)
+  return {
+    whenToUse: text(content.whenToUse, 500),
+    coreLogic: text(content.coreLogic, 800),
+    steps: content.steps.slice(0, 14).map((item) => text(item.text, 700)),
+    pitfalls: content.pitfalls.slice(0, 10).map((item) => text(item.text, 500)),
+    checks: content.checks.slice(0, 16).map((item) => ({
+      text: text(item.text, 500),
+      required: item.required !== false,
+    })),
+    examples: content.examples.slice(0, 6).map((item) => text(item.text, 500)),
+  }
+}
+
+function treeContext(methods: MethodNode[], relevantIds: string[] = []) {
+  const relevant = new Set(relevantIds)
+  return {
+    catalog: methods.map((node) => ({
+      id: node.id,
+      parentId: node.parentId,
+      title: node.title,
+      path: node.path.map((item) => item.title).join(' / '),
+      hasChildren: methods.some((item) => item.parentId === node.id),
+      detailIncluded: relevant.has(node.id),
+    })),
+    relevantDetails: methods
+      .filter((node) => relevant.has(node.id))
+      .map((node) => ({
+        id: node.id,
+        parentId: node.parentId,
+        title: node.title,
+        path: node.path.map((item) => item.title).join(' / '),
+        content: compactContent(node.content),
+      })),
+  }
+}
+
+function creationSystemPrompt(context: unknown) {
+  return `你是一个严谨的个人方法论整理助手。用户是产品经理，正在维护一棵只属于他的方法论树。
+
+1. 你只能提出提案，不能直接写入正式库。
+2. 不要用外部通用知识冒充用户的既有方法。
+3. 补充已有问题时用 update；独立成体系时用 create 成子方法；没有合适上位分类时才新建分支。
+4. 混杂笔记要拆成多条独立提案。
+5. steps 必须是可照着执行的先后步骤；checks 中的 required=true 表示必查。
+6. 新建分支下再建子方法时，分支提案给出 tempKey（如 branch-1），子提案 parentId 写 "@proposal:branch-1"。
+7. update 的数组字段是替换后的完整数组，基于 relevantDetails 保留原内容。
+8. 信息明显不足时先问 1-3 个问题并返回空 proposals。
+
+正式树：${JSON.stringify(context)}
+
+只输出 JSON：
+{"reply":"中文回复","ready":true,"proposals":[{"action":"create|update|move|delete|merge","title":"简短动作名","rationale":"为什么这样归位","targetNodeId":"已有方法 id 或 null","parentId":"位置 id、@proposal:tempKey 或 null","tempKey":"仅新建父分支","sourceNodeId":"仅 merge","after":{"title":"正式标题","content":{"whenToUse":"可空","coreLogic":"可空","steps":["步骤"],"pitfalls":["易漏点"],"checks":[{"text":"检查项","required":true}],"examples":["例子"]}}}]}`
+}
+
+function demoStepsFromText(text: string) {
+  const markerSteps: string[] = []
+  const pattern = /(?:先|首先|再|然后|接着|随后|最后)([^，,。；;\n]{4,80})/gu
+  for (const match of text.matchAll(pattern)) {
+    const step = match[1]
+      .replace(/^(要|需要|去|我会|我通常|一般会)/u, '')
+      .replace(/[。；;]$/u, '')
+      .trim()
+    if (step.length >= 4 && !markerSteps.includes(step)) markerSteps.push(step)
+  }
+  if (markerSteps.length >= 2) return markerSteps.slice(0, 10)
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[\s\-*•\d.、)）]+/u, '').trim())
+    .filter(
+      (line) =>
+        line.length >= 4 &&
+        line.length < 160 &&
+        !/^(写\s*prd|失败和兜底|上线复盘|超时重试提醒)/iu.test(line) &&
+        !/[：:]$/u.test(line),
+    )
+    .slice(0, 10)
+}
+
+function demoChecksFromText(text: string): Entry[] {
+  const checks: Entry[] = []
+  const add = (value: string) => {
+    const clean = value.trim().replace(/[。；;]$/u, '')
+    if (clean.length >= 4 && !checks.some((item) => item.text === clean)) {
+      checks.push({
+        id: `item_demo_${Date.now()}_${checks.length}`,
+        text: clean,
+        required: true,
+      })
+    }
+  }
+  if (/跳转失败/u.test(text)) {
+    add('跳转失败时必须提示用户，并明确是否可以重试或如何恢复')
+  }
+  if (/支付超时|接口超时|超时/u.test(text)) {
+    add('接口或支付超时后，必须告知用户当前状态，并提供重试或恢复路径')
+  }
+  if (/失败.*兜底|兜底.*失败/u.test(text) && !checks.length) {
+    add('失败时要说明触发条件、给用户什么提示、怎样重试或恢复')
+  }
+  for (const line of text.split(/[。；;\n]/u)) {
+    const clean = line.trim()
+    if (clean.length >= 6 && /必查|必须检查/u.test(clean) && !/完成后会检查/u.test(clean)) {
+      add(clean.replace(/^.*?必查(?:项)?[：:，,]?/u, ''))
+    }
+  }
+  return checks
+}
+
+function demoProposalFromText(
+  title: string,
+  text: string,
+  methods: MethodNode[],
+  hint = '',
+) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[\s\-*•\d.、)）]+/u, '').trim())
+    .filter(Boolean)
+  const steps = demoStepsFromText(text)
+  const checks = demoChecksFromText(text)
+  const direct = searchApproved(methods, text, { limit: 1, threshold: 2 })[0]?.node
+  const explicitlySupplements = /补充|补进|补到|追加|异常兜底/u.test(
+    `${hint} ${text.slice(0, 80)}`,
+  )
+  if (direct && explicitlySupplements) {
+    const newChecks = [...direct.content.checks]
+    const sourceLines = lines.filter((line) =>
+      /重试|恢复|兜底|必查|检查|失败/u.test(line),
+    )
+    for (const line of sourceLines.length ? sourceLines : [text.slice(0, 160)]) {
+      if (!newChecks.some((item) => item.text === line)) {
+        newChecks.push({ id: uid('item_'), text: line, required: true })
+      }
+    }
+    return {
+      action: 'update',
+      title: `补充「${direct.title}」的失败与兜底检查`,
+      rationale: `这段内容直接回答的是「${direct.title}」中怎样处理异常，放进已有方法的必查项。`,
+      targetNodeId: direct.id,
+      after: { title: direct.title, content: { checks: newChecks } },
+    }
+  }
+  return {
+    action: 'create',
+    title: `新建「${title}」`,
+    rationale: '当前正式树里还没有能够直接承接这套先后顺序的方法，建议先作为独立方法。',
+    parentId: null,
+    after: {
+      title,
+      content: {
+        whenToUse: hint || '在做同类产品方案时使用。',
+        coreLogic: '先想清楚完整路径，再沿路径逐步检查正常与异常情况。',
+        steps,
+        checks: checks.length
+          ? checks
+          : lines
+              .filter((line) => /提示|重试|恢复|兜底|失败|验证/u.test(line))
+              .map((line) => ({ id: uid('item_'), text: line, required: true })),
+      },
+    },
+  }
+}
+
+function demoCreationResult(
+  methods: MethodNode[],
+  messages: Message[],
+): { reply: string; ready: boolean; proposals: unknown[] } {
+  const userMessages = messages.filter((item) => item.role === 'user')
+  const latest = userMessages.at(-1)?.content || ''
+  const combined = userMessages.map((item) => item.content).join('\n')
+  const moveMatch = latest.match(
+    /(?:把|将)\s*[「“"]?(.+?)[」”"]?\s*(?:移动|移|放)(?:到|至|进)\s*[「“"]?(.+?)[」”"]?(?:下面|之下|下|中|里)?[。.!！?？]?$/u,
+  )
+  if (moveMatch) {
+    const cleanName = (value: string) =>
+      value.replace(/(?:这个|这条|已有的)?(?:子)?方法$/u, '').trim()
+    const sourceTitle = cleanName(moveMatch[1])
+    const destinationTitle = cleanName(moveMatch[2])
+    const source = methods.find(
+      (node) =>
+        node.title === sourceTitle ||
+        node.title.includes(sourceTitle) ||
+        sourceTitle.includes(node.title),
+    )
+    const destination = methods.find(
+      (node) =>
+        node.title === destinationTitle ||
+        node.title.includes(destinationTitle) ||
+        destinationTitle.includes(node.title),
+    )
+    if (source && destination) {
+      return {
+        reply: `我查到「${source.title}」现在在「${source.path.map((item) => item.title).join(' / ')}」。可以把它移动到「${destination.title}」下面，正文和必查项保持原样。`,
+        ready: true,
+        proposals: [
+          {
+            action: 'move',
+            title: `移动「${source.title}」到「${destination.title}」下`,
+            rationale: `“${source.title}”补充的是「${destination.title}」这个体系里的问题，移动后路径更准确。`,
+            targetNodeId: source.id,
+            parentId: destination.id,
+          },
+        ],
+      }
+    }
+    return {
+      reply: `我没有同时找到“${sourceTitle}”和“${destinationTitle}”这两条正式方法。`,
+      ready: false,
+      proposals: [],
+    }
+  }
+  const structured =
+    latest.length > 90 || /(^|\n)\s*[一二三四五六七八九十\d]+[.、)]/u.test(latest)
+  if (userMessages.length === 1 && !structured) {
+    return {
+      reply:
+        '可以，我们先把你认可的思考顺序问清楚。请补充三点：\n1. 做这件事时，你通常会先想什么、再做什么？\n2. 哪一步最容易漏，漏了会带来什么结果？\n3. 完成后你会用哪些必查项确认没有遗漏？\n\n你按直觉回答即可，不需要整理格式。',
+      ready: false,
+      proposals: [],
+    }
+  }
+  if (/上线|复盘|验证效果/u.test(latest) && /PRD|需求|超时|重试/u.test(latest)) {
+    const prdLines = latest.split(/\r?\n/).filter((line) =>
+      /PRD|需求|步骤|背景|目标|正常流程/u.test(line),
+    )
+    const retryLines = latest
+      .split(/\r?\n/)
+      .filter((line) => /超时|重试|恢复|失败/u.test(line))
+    const launchLines = latest
+      .split(/\r?\n/)
+      .filter((line) => /上线|复盘|验证|指标|灰度/u.test(line))
+    const existingPrd = methods.find((node) => /PRD|产品需求文档/iu.test(node.title))
+    const retryCheck =
+      retryLines.join('；').replace(/^.*?[:：]/u, '') ||
+      '接口或跳转超时后，必须提示用户、明确能否重试，并提供返回或恢复路径'
+    const prdProposal = existingPrd
+      ? {
+          action: 'update',
+          title: `补充「${existingPrd.title}」的超时、重试与恢复检查`,
+          rationale:
+            '这段提醒直接回答的是 PRD 完成前如何检查异常与兜底，适合补进已有方法的必查项。',
+          targetNodeId: existingPrd.id,
+          after: {
+            title: existingPrd.title,
+            content: {
+              steps: [
+                ...existingPrd.content.steps,
+                ...demoStepsFromText(prdLines.join('\n'))
+                  .filter(
+                    (step) =>
+                      !existingPrd.content.steps.some((item) => item.text.includes(step)),
+                  )
+                  .map((text) => ({ id: uid('item_'), text })),
+              ],
+              checks: [
+                ...existingPrd.content.checks,
+                ...(existingPrd.content.checks.some((item) =>
+                  item.text.includes(retryCheck),
+                )
+                  ? []
+                  : [{ id: uid('item_'), text: retryCheck, required: true }]),
+              ],
+            },
+          },
+        }
+      : demoProposalFromText('PRD 写作', prdLines.join('\n') || latest, methods)
+    const launchProposal = demoProposalFromText(
+      '上线复盘',
+      launchLines.join('\n') ||
+        '上线后先看核心指标，再收集问题并定位原因，最后沉淀改进项。',
+      methods,
+      '版本上线后使用',
+    )
+    return {
+      reply:
+        '我按“在补充什么问题”和“新回答了什么问题”来拆：超时重试是在补充 PRD 的必查项；上线后看指标、复盘并沉淀改进，是一套独立方法。两条可以分别审批。',
+      ready: true,
+      proposals: [prdProposal, launchProposal].filter(Boolean),
+    }
+  }
+  const namedMatch = combined.match(/(?:叫|名为|称作)\s*[「“"]?([^」”"，。\n]{2,20})/u)
+  const titleMatch = combined.match(
+    /(?:整理|创建|形成|做一份|写一份)?[「“"]?([^，。\n「」“”"]{2,18}?)(?:的)?(?:方法|流程|步骤)/u,
+  )
+  const rawTitle = titleMatch?.[1]
+    ?.replace(/^(写|做|整理)(?=PRD|产品|竞品|市场)/iu, '')
+    .trim()
+  const title = /PRD|产品需求文档|需求文档/iu.test(combined)
+    ? 'PRD 写作'
+    : namedMatch?.[1]?.trim() ||
+      rawTitle ||
+      latest.split(/[。！？\n]/u)[0]?.slice(0, 32) ||
+      '新方法'
+  return {
+    reply: `我把你两轮里提到的顺序整理成了「${title}」草案，并把失败提示、重试和恢复放进了必查项。请先看右侧的来源判断和原文。`,
+    ready: true,
+    proposals: [demoProposalFromText(title, combined, methods, '写需求方案时使用')],
+  }
+}
+
+function demoRevisionResult(proposal: Proposal, feedback: string) {
+  const after = clone(proposal.after)
+  const clean = asString(feedback)
+  if (/标题|题目|名称/u.test(clean)) {
+    const match = clean.match(/改成[「“"]?([^」”"，。]+)/u)
+    if (match && after.title) after.title = match[1].trim()
+  }
+  const quoted = [...clean.matchAll(/[「“"]([^」”"]{2,})[」”"]/gu)].map((match) =>
+    match[1].trim(),
+  )
+  if (quoted.length && after.content) {
+    if (/检查|必查|重试|失败|兜底/u.test(clean)) {
+      after.content.checks = [
+        ...after.content.checks,
+        { id: uid('item_'), text: quoted.at(-1)!, required: true },
+      ]
+    } else if (/步骤|顺序|先后/u.test(clean)) {
+      after.content.steps = [
+        ...after.content.steps,
+        { id: uid('item_'), text: quoted.at(-1)! },
+      ]
+    }
+  } else if (/更具体|具体一点|展开/u.test(clean)) {
+    after.content.steps = after.content.steps.map((item) => ({
+      ...item,
+      text: /[。；]$/u.test(item.text)
+        ? item.text
+        : `${item.text}，说明判断依据并写下下一步动作`,
+    }))
+  }
+  return {
+    reply: `我按你的意见改了一版。这次仍然只是待审批草案，确认后才会进入正式树。`,
+    ready: true,
+    proposals: [
+      {
+        action: proposal.action,
+        title: `${proposal.title.replace(/（已修改）$/u, '')}（已修改）`,
+        rationale: `${proposal.rationale} 这次根据你的意见调整：${clean}`,
+        targetNodeId: proposal.targetNodeId,
+        parentId: after.parent_id,
+        tempKey: proposal.tempKey,
+        sourceNodeId: after.source_node_id,
+        after,
+      },
+    ],
+  }
+}
+
+function normalizeModelOutput(result: Record<string, any>) {
+  return {
+    reply: asString(result.reply) || '我看过你的内容了，还没有形成可以写入的方法草案。',
+    ready: Boolean(result.ready),
+    proposals: Array.isArray(result.proposals) ? result.proposals : [],
+  }
+}
+
+async function generateCreationOutput(
+  state: StaticState,
+  conversation: Conversation,
+  messages: Message[],
+) {
+  const config = configuredAi(state)
+  const methods = activeMethods(state)
+  if (config.mode === 'demo') return demoCreationResult(methods, messages)
+  const latest = messages.filter((item) => item.role === 'user').at(-1)?.content || ''
+  const relevant = searchApproved(methods, latest, { limit: 14, threshold: 1.5 }).map(
+    (item) => item.node.id,
+  )
+  const result = await callDeepSeek(
+    state,
+    [
+      {
+        role: 'system',
+        content: creationSystemPrompt(treeContext(methods, relevant)),
+      },
+      ...messages.slice(-18).map((message) => ({
+        role: message.role === 'assistant' ? 'assistant' : 'user',
+        content: message.content,
+      })),
+    ],
+    { maxTokens: 6000 },
+  )
+  return normalizeModelOutput(result)
+}
+
+async function reviseOutput(
+  state: StaticState,
+  conversation: Conversation,
+  proposal: Proposal,
+  feedback: string,
+) {
+  if (configuredAi(state).mode === 'demo') return demoRevisionResult(proposal, feedback)
+  const methods = activeMethods(state)
+  const result = await callDeepSeek(
+    state,
+    [
+      {
+        role: 'system',
+        content: creationSystemPrompt(treeContext(methods)),
+      },
+      ...conversationMessageList(state, conversation.id, 12).map((message) => ({
+        role: message.role === 'assistant' ? 'assistant' : 'user',
+        content: message.content,
+      })),
+      {
+        role: 'user',
+        content: `请根据我的拒绝意见修改下面的提案，并输出替代提案，不要重复输出旧提案。\n被拒绝的提案：${JSON.stringify(proposal)}\n我的意见：${feedback}`,
+      },
+    ],
+    { maxTokens: 6000 },
+  )
+  return normalizeModelOutput(result)
+}
+
+function sourceBundle(nodes: MethodNode[]) {
+  return nodes.map((node, index) => ({
+    sourceId: node.id,
+    index: index + 1,
+    title: node.title,
+    path: node.path.map((item) => item.title).join(' / '),
+    content: node.content,
+    version: node.version,
+  }))
+}
+
+async function realAnswer(
+  state: StaticState,
+  conversation: Conversation,
+  question: string,
+) {
+  const methods = activeMethods(state)
+  const ranked = searchApproved(methods, question, { limit: 7, threshold: 6 })
+  const nodes = ranked.map((item) => item.node)
+  if (!nodes.length) return null
+  const previous = conversationMessageList(state, conversation.id)
+    .filter((item) => item.role === 'user' && item.content !== question)
+    .at(-1)?.content
+  const response = await callDeepSeek(
+    state,
+    [
+      {
+        role: 'system',
+        content: `你是用户的个人方法论库检索助手。只能根据提供的已批准来源回答，不得用外部知识补充成用户的方法。
+用中文给出直接答案和步骤；只能引用给出的 sourceId；来源不能回答时 found=false；mustChecks 只列来源中 required=true 且相关的原文检查项。
+可用来源：${JSON.stringify(sourceBundle(nodes))}
+输出 JSON：{"found":true,"answer":"中文回答","usedSourceIds":["来源 id"],"mustChecks":[{"sourceId":"来源 id","text":"检查项原文"}]}`,
+      },
+      {
+        role: 'user',
+        content: previous
+          ? `上一轮问题：${previous}\n本轮问题：${question}`
+          : question,
+      },
+    ],
+    { maxTokens: 2600 },
+  )
+  const validIds = new Set(nodes.map((node) => node.id))
+  const usedIds = Array.isArray(response.usedSourceIds)
+    ? response.usedSourceIds.filter((id: string) => validIds.has(id))
+    : []
+  const found = response.found !== false && usedIds.length > 0
+  return {
+    found,
+    answer: asString(response.answer),
+    usedIds,
+    nodes: found ? nodes.filter((node) => usedIds.includes(node.id)) : [],
+  }
+}
+
+function requiredChecksForNodes(nodes: MethodNode[]) {
+  return nodes.flatMap((node) =>
+    node.content.checks
+      .filter((item) => item.required)
+      .map((item) => ({ sourceId: node.id, text: item.text })),
+  )
+}
+
+function demoAnswer(question: string, ranked: ReturnType<typeof searchApproved>) {
+  if (!ranked.length) {
+    return {
+      found: false,
+      answer: `我查了当前已批准的最新版方法论，还没有找到与「${question.slice(0, 32)}」相关的记录。你可以把这次想到的内容交给 AI 整理，批准后我才会在以后的回答里使用它。`,
+      usedIds: [] as string[],
+      nodes: [] as MethodNode[],
+    }
+  }
+  const top = ranked[0].node
+  const lines = [`你的方法库里最直接对应的是《${top.title}》。`]
+  if (top.content.steps.length) {
+    lines.push('可以按你认可的顺序这样走：')
+    top.content.steps.forEach((step, index) => lines.push(`${index + 1}. ${step.text}`))
+  } else if (top.content.coreLogic) {
+    lines.push(top.content.coreLogic)
+  }
+  const required = top.content.checks.filter((item) => item.required)
+  if (required.length) {
+    lines.push('完成前，重点核对：')
+    required.forEach((item) => lines.push(`- ${item.text}`))
+  }
+  return {
+    found: true,
+    answer: `${lines.join('\n')}\n\n以上只来自你已批准的方法，没有混入外部答案。[1]`,
+    usedIds: [top.id],
+    nodes: [top],
+  }
+}
+
+function checkTerms(text: string) {
+  const known = [
+    '跳转',
+    '失败',
+    '异常',
+    '提示',
+    '重试',
+    '恢复',
+    '返回',
+    '兜底',
+    '降级',
+    '超时',
+    '权限',
+    '登录',
+    '支付',
+    '记录',
+    '校验',
+    '验证',
+    '验收',
+    '数据',
+  ]
+  return known.filter((term) => text.includes(term))
+}
+
+function demoCheck(draft: string, ranked: ReturnType<typeof searchApproved>) {
+  if (!ranked.length) {
+    return {
+      found: false,
+      answer:
+        '我没有从你已批准的方法里找到可以用来检查这份草稿的内容，因此不会用外部通用模板冒充你的方法。',
+      usedIds: [] as string[],
+      nodes: [] as MethodNode[],
+      covered: [] as CheckFinding[],
+      missing: [] as CheckFinding[],
+      unclear: [] as CheckFinding[],
+      extraSuggestions: [] as string[],
+    }
+  }
+  const nodes = ranked.map((item) => item.node)
+  const covered: CheckFinding[] = []
+  const missing: CheckFinding[] = []
+  const unclear: CheckFinding[] = []
+  for (const node of nodes) {
+    for (const check of node.content.checks.filter((item) => item.required !== false)) {
+      const terms = checkTerms(check.text)
+      const present = terms.filter((term) => draft.includes(term))
+      const absent = terms.filter((term) => !draft.includes(term))
+      if (terms.length && present.length === terms.length) {
+        covered.push({
+          sourceId: node.id,
+          check: check.text,
+          evidence: `草稿已出现：${present.join('、')}`,
+        })
+      } else if (present.length > 0 && absent.length > 0) {
+        missing.push({
+          sourceId: node.id,
+          check: check.text,
+          reason: `草稿提到了“${present.join('、')}”，但没有说明“${absent.join('、')}”如何处理。`,
+          suggestion: `把“${absent.join('、')}”补到对应异常分支：写清触发条件、用户看到的提示、可选的恢复动作。`,
+        })
+      } else if (terms.length) {
+        missing.push({
+          sourceId: node.id,
+          check: check.text,
+          reason: `草稿没有写到这条必查项要求的${terms.join('、')}处理。`,
+          suggestion: '补一段异常分支，而不是只停留在正常流程。',
+        })
+      } else {
+        unclear.push({
+          sourceId: node.id,
+          check: check.text,
+          reason: '草稿没有给出足够明确的描述，无法判断是否覆盖。',
+          question: '请确认这里的判断标准、触发条件和结果是什么。',
+        })
+      }
+    }
+  }
+  return {
+    found: true,
+    answer: missing.length
+      ? `对照你的方法，这份草稿覆盖了 ${covered.length} 项，具体缺少 ${missing.length} 项处理，另有 ${unclear.length} 项信息不足。最需要补的是异常路径，而不只是正常流程。`
+      : `对照你的方法，当前必查项没有发现明确缺口；仍有 ${unclear.length} 项信息不足。`,
+    usedIds: nodes.map((node) => node.id),
+    nodes,
+    covered,
+    missing,
+    unclear,
+    extraSuggestions: [] as string[],
+  }
+}
+
+async function realCheck(state: StaticState, draft: string) {
+  const methods = activeMethods(state)
+  const ranked = searchApproved(methods, draft, { limit: 5, threshold: 2.6 })
+  const nodes = ranked.map((item) => item.node)
+  if (!nodes.length) return null
+  const response = await callDeepSeek(
+    state,
+    [
+      {
+        role: 'system',
+        content: `你是个人方法论审阅助手。只根据给出的已批准方法，逐项检查草稿。
+covered 是明确做到的内容；missing 是具体缺少的处理；unclear 是信息不足；每条都要绑定 sourceId 和具体检查项。
+来源无法连接时 found=false，不得用通用模板冒充用户方法。来源之外的提醒只能放入 extraSuggestions。
+已批准来源：${JSON.stringify(sourceBundle(nodes))}
+草稿：${draft}
+输出 JSON：{"found":true,"answer":"总体判断","usedSourceIds":["来源 id"],"covered":[{"sourceId":"","check":"","evidence":""}],"missing":[{"sourceId":"","check":"","reason":"","suggestion":""}],"unclear":[{"sourceId":"","check":"","reason":"","question":""}],"extraSuggestions":["方法库补充建议"]}`,
+      },
+      { role: 'user', content: draft },
+    ],
+    { maxTokens: 5000 },
+  )
+  const validIds = new Set(nodes.map((node) => node.id))
+  const usedIds = Array.isArray(response.usedSourceIds)
+    ? response.usedSourceIds.filter((id: string) => validIds.has(id))
+    : []
+  const filterItems = (items: unknown): CheckFinding[] =>
+    (Array.isArray(items) ? items : [])
+      .filter(
+        (item: any) => item && validIds.has(item.sourceId) && asString(item.check),
+      )
+      .map((item: any) => ({
+        sourceId: item.sourceId,
+        check: asString(item.check),
+        evidence: asString(item.evidence),
+        reason: asString(item.reason),
+        suggestion: asString(item.suggestion),
+        question: asString(item.question),
+      }))
+  return {
+    found: response.found !== false && usedIds.length > 0,
+    answer: asString(response.answer),
+    usedIds,
+    nodes: nodes.filter((node) => usedIds.includes(node.id)),
+    covered: filterItems(response.covered),
+    missing: filterItems(response.missing),
+    unclear: filterItems(response.unclear),
+    extraSuggestions: Array.isArray(response.extraSuggestions)
+      ? response.extraSuggestions.map(asString).filter(Boolean)
+      : [],
+  }
+}
+
+function healthResponse(state: StaticState): Health & { runtime: 'static' } {
+  return {
+    ok: true,
+    app: '个人方法论库',
+    runtime: 'static',
+    ai: configuredAi(state),
+    dataDir: '当前浏览器 IndexedDB（仅此设备）',
+    stats: {
+      methods: activeStoredNodes(state).length,
+      pending: state.proposals.filter((item) => item.status === 'pending').length,
+      conversations: state.conversations.length,
+      approvals: state.approvalLogs.length,
+    },
+    serverTime: now(),
+  }
+}
+
+function createConversationState(state: StaticState, mode: string, title: string) {
+  const safeMode = ['create', 'ask', 'check'].includes(mode) ? mode : 'create'
+  const conversation: Conversation = {
+    id: uid('conv_'),
+    mode: safeMode as Conversation['mode'],
+    title,
+    createdAt: now(),
+    updatedAt: now(),
+  }
+  state.conversations.unshift(conversation)
+  return conversation
+}
+
+async function creationMessage(
+  state: StaticState,
+  conversation: Conversation,
+  content: string,
+) {
+  const userMessage = addMessage(state, conversation.id, 'user', content, {
+    kind: 'creation',
+  })
+  if (conversation.title === '新建方法') {
+    conversation.title = content.replace(/\s+/g, ' ').slice(0, 32) || '新建方法'
+  }
+  addEvent(state, {
+    type: 'creation_user_message',
+    category: 'creation',
+    summary: `提出整理需求：${content.slice(0, 32)}`,
+    detail: { question: content, conversationId: conversation.id },
+    conversationId: conversation.id,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+  const result = await generateCreationOutput(
+    state,
+    conversation,
+    conversationMessageList(state, conversation.id),
+  )
+  const proposals = result.proposals.length
+    ? createProposalBatch(state, conversation.id, result.proposals)
+    : []
+  const assistant = addMessage(state, conversation.id, 'assistant', result.reply, {
+    kind: 'creation',
+    proposalIds: proposals.map((item) => item.id),
+  })
+  addEvent(state, {
+    type: 'creation_ai_reply',
+    category: 'creation',
+    summary:
+      proposals.length > 0
+        ? `AI 生成 ${proposals.length} 条待审批提案`
+        : 'AI 追问了补充信息',
+    detail: {
+      question: content,
+      reply: result.reply,
+      proposals: proposals.map((item) => proposalContext(state, item)),
+    },
+    conversationId: conversation.id,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+  return { userMessage, assistant, proposals }
+}
+
+async function lookupMessage(
+  state: StaticState,
+  conversation: Conversation,
+  question: string,
+) {
+  const userMessage = addMessage(state, conversation.id, 'user', question, { kind: 'ask' })
+  if (conversation.title === '提问') conversation.title = question.slice(0, 32)
+  await persist(state)
+  let result
+  if (configuredAi(state).mode === 'deepseek') {
+    result = await realAnswer(state, conversation, question)
+  } else {
+    const ranked = searchApproved(activeMethods(state), question, {
+      limit: 4,
+      threshold: 6,
+    })
+    result = demoAnswer(question, ranked)
+  }
+  if (!result) {
+    result = {
+      found: false,
+      answer:
+        '我查了当前已批准的最新版方法论，还没有找到能够回答这个问题的记录。你可以把这次想到的方法交给 AI 整理。',
+      usedIds: [],
+      nodes: [],
+    }
+  }
+  const sources = result.nodes.map((node) => sourceReference(node, 1))
+  const mustChecks = requiredChecksForNodes(result.nodes)
+  const assistant = addMessage(state, conversation.id, 'assistant', result.answer, {
+    kind: 'lookup',
+    found: result.found,
+    sources,
+    mustChecks,
+    usedSourceIds: result.usedIds,
+    modelMode: configuredAi(state).mode,
+  })
+  addEvent(state, {
+    type: result.found ? 'lookup_answered' : 'lookup_not_found',
+    category: 'lookup',
+    summary: result.found
+      ? `提问「${question.slice(0, 32)}」命中 ${sources.length} 条已批准方法`
+      : `提问「${question.slice(0, 32)}」：库中还没有记录`,
+    detail: {
+      question,
+      answer: result.answer,
+      found: result.found,
+      sources,
+      mustChecks,
+      usedSourceIds: sources.map((source) => source.id),
+      modelMode: configuredAi(state).mode,
+    },
+    conversationId: conversation.id,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+  return { userMessage, assistant, sources, mustChecks, found: result.found }
+}
+
+async function checkMessage(state: StaticState, conversation: Conversation, draft: string) {
+  const userMessage = addMessage(state, conversation.id, 'user', draft, { kind: 'check' })
+  if (conversation.title === '检查一份草稿') {
+    conversation.title = `检查：${draft.replace(/\s+/g, ' ').slice(0, 26)}`
+  }
+  await persist(state)
+  let result
+  if (configuredAi(state).mode === 'deepseek') {
+    result = await realCheck(state, draft)
+  } else {
+    const ranked = searchApproved(activeMethods(state), draft, {
+      limit: 4,
+      threshold: 2.4,
+    })
+    result = demoCheck(draft, ranked)
+  }
+  if (!result) {
+    result = {
+      found: false,
+      answer:
+        '我没有从已批准的方法里找到能用来检查这份草稿的内容，因此不会用外部通用模板冒充你的方法。',
+      usedIds: [],
+      nodes: [],
+      covered: [],
+      missing: [],
+      unclear: [],
+      extraSuggestions: [],
+    }
+  }
+  const sources = result.nodes.map((node) => sourceReference(node, 1))
+  const assistant = addMessage(state, conversation.id, 'assistant', result.answer, {
+    kind: 'check',
+    found: result.found,
+    sources,
+    usedSourceIds: result.usedIds,
+    covered: result.covered,
+    missing: result.missing,
+    unclear: result.unclear,
+    extraSuggestions: result.extraSuggestions,
+    modelMode: configuredAi(state).mode,
+  })
+  addEvent(state, {
+    type: 'draft_checked',
+    category: 'check',
+    summary: `检查草稿：发现 ${result.missing.length} 项缺口、${result.unclear.length} 项信息不足`,
+    detail: {
+      question: draft,
+      answer: result.answer,
+      found: result.found,
+      sources,
+      covered: result.covered,
+      missing: result.missing,
+      unclear: result.unclear,
+      extraSuggestions: result.extraSuggestions,
+      modelMode: configuredAi(state).mode,
+    },
+    conversationId: conversation.id,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+  return {
+    userMessage,
+    assistant,
+    sources,
+    found: result.found,
+    covered: result.covered,
+    missing: result.missing,
+    unclear: result.unclear,
+  }
+}
+
+function clientAfterForProposal(
+  proposal: Proposal,
+  incoming: NodeSnapshot,
+  parentOverride?: string | null,
+) {
+  if (proposal.action === 'move') {
+    return {
+      ...proposal.before!,
+      parent_id:
+        parentOverride !== undefined ? parentOverride : incoming.parent_id ?? null,
+      position: Number.isFinite(incoming.position)
+        ? incoming.position!
+        : proposal.after.position,
+    }
+  }
+  if (proposal.action === 'delete') return proposal.after
+  if (proposal.action === 'merge') {
+    return {
+      ...proposal.after,
+      ...incoming,
+      source_node_id: proposal.after.source_node_id,
+      source_title: proposal.after.source_title,
+    }
+  }
+  return {
+    ...proposal.after,
+    ...incoming,
+    title: asString(incoming.title || proposal.after.title),
+    content: normalizeContent(incoming.content || proposal.after.content),
+  }
+}
+
+async function handleRequest<T>(
+  state: StaticState,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const url = new URL(path, 'https://method-vault.local')
+  const pathname = url.pathname
+  const method = (init?.method || 'GET').toUpperCase()
+  const body =
+    init?.body && typeof init.body === 'string'
+      ? JSON.parse(init.body)
+      : ({} as Record<string, any>)
+  let match: RegExpMatchArray | null
+
+  if (method === 'GET' && pathname === '/api/health') {
+    return healthResponse(state) as T
+  }
+  if (method === 'GET' && pathname === '/api/stats') {
+    return healthResponse(state).stats as T
+  }
+  if (method === 'GET' && pathname === '/api/methods') {
+    return { methods: activeMethods(state) } as T
+  }
+  if (method === 'GET' && (match = pathname.match(/^\/api\/methods\/([^/]+)$/))) {
+    const node = getNode(state, match[1])
+    if (!node) throw new StaticHttpError('没有找到这条方法', 404)
+    return {
+      method: node,
+      children: activeMethods(state).filter((item) => item.parentId === node.id),
+      versions: state.nodeVersions
+        .filter((item) => item.nodeId === node.id)
+        .sort((a, b) => b.version - a.version),
+    } as T
+  }
+  if (method === 'GET' && pathname === '/api/conversations') {
+    const mode = url.searchParams.get('mode')
+    const conversations = [...state.conversations]
+      .filter((item) => !mode || item.mode === mode)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    return { conversations } as T
+  }
+  if (method === 'POST' && pathname === '/api/conversations') {
+    const mode = asString(body.mode) || 'create'
+    const defaultTitle = mode === 'ask' ? '提问' : mode === 'check' ? '检查一份草稿' : '新建方法'
+    return {
+      conversation: createConversationState(state, mode, asString(body.title) || defaultTitle),
+    } as T
+  }
+  if (method === 'GET' && (match = pathname.match(/^\/api\/conversations\/([^/]+)$/))) {
+    const conversation = state.conversations.find((item) => item.id === match![1])
+    if (!conversation) throw new StaticHttpError('对话不存在', 404)
+    return {
+      conversation,
+      messages: conversationMessageList(state, conversation.id),
+      proposals: state.proposals
+        .filter((item) => item.conversationId === conversation.id)
+        .map((item) => proposalContext(state, item)),
+    } as T
+  }
+  if (
+    method === 'POST' &&
+    (match = pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/))
+  ) {
+    const conversation = state.conversations.find((item) => item.id === match![1])
+    if (!conversation) throw new StaticHttpError('对话不存在', 404)
+    const content = asString(body.content)
+    if (!content) throw new StaticHttpError('请先写下你想说的话或要检查的内容')
+    try {
+      const result =
+        conversation.mode === 'create'
+          ? await creationMessage(state, conversation, content)
+          : conversation.mode === 'ask'
+            ? await lookupMessage(state, conversation, content)
+            : await checkMessage(state, conversation, content)
+      return {
+        ...(result as Record<string, unknown>),
+        conversation,
+        ...(conversation.mode === 'create'
+          ? {
+              proposals: (result as any).proposals.map((item: Proposal) =>
+                proposalContext(state, item),
+              ),
+            }
+          : {}),
+      } as T
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '模型调用失败'
+      throw new StaticHttpError(message, 502, { error: message })
+    }
+  }
+  if (method === 'GET' && pathname === '/api/proposals') {
+    const status = url.searchParams.get('status')
+    const conversationId = url.searchParams.get('conversationId')
+    return {
+      proposals: [...state.proposals]
+        .filter(
+          (item) =>
+            (!status || item.status === status) &&
+            (!conversationId || item.conversationId === conversationId),
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((item) => proposalContext(state, item)),
+    } as T
+  }
+  if (method === 'PATCH' && (match = pathname.match(/^\/api\/proposals\/([^/]+)$/))) {
+    const proposal = findProposal(state, match[1])
+    if (!proposal) throw new StaticHttpError('提案不存在', 404)
+    let after: NodeSnapshot
+    if (proposal.action === 'create') {
+      const incoming = body.after && typeof body.after === 'object' ? body.after : {}
+      after = {
+        ...proposal.after,
+        ...incoming,
+        title: asString(incoming.title ?? proposal.after.title),
+        parent_id: Object.hasOwn(incoming, 'parent_id')
+          ? incoming.parent_id
+          : proposal.after.parent_id,
+        content: normalizeContent(incoming.content ?? proposal.after.content),
+      }
+      if (!after.title) throw new StaticHttpError('方法标题不能为空')
+    } else {
+      after = clientAfterForProposal(proposal, body.after, body.parentId)
+    }
+    const updated = updateProposalState(state, proposal.id, {
+      title: body.title,
+      rationale: body.rationale,
+      after,
+    })
+    await persist(state)
+    return { proposal: proposalContext(state, updated) } as T
+  }
+  if (
+    method === 'POST' &&
+    (match = pathname.match(/^\/api\/proposals\/([^/]+)\/approve$/))
+  ) {
+    let proposal = findProposal(state, match[1])
+    if (!proposal) throw new StaticHttpError('提案不存在', 404)
+    if (body.after) {
+      const after =
+        proposal.action === 'create'
+          ? {
+              ...proposal.after,
+              ...body.after,
+              title: asString(body.after.title),
+              content: normalizeContent(body.after.content),
+            }
+          : clientAfterForProposal(proposal, body.after, body.parentId)
+      proposal = updateProposalState(state, proposal.id, {
+        title: body.title,
+        rationale: body.rationale,
+        after,
+      })
+    }
+    proposal = approveProposalState(state, proposal.id)
+    await persist(state)
+    return {
+      proposal: proposalContext(state, proposal),
+      node: proposal.resultNodeId ? getNode(state, proposal.resultNodeId) : null,
+    } as T
+  }
+  if (
+    method === 'POST' &&
+    (match = pathname.match(/^\/api\/proposals\/([^/]+)\/reject$/))
+  ) {
+    const proposal = findProposal(state, match[1])
+    if (!proposal) throw new StaticHttpError('提案不存在', 404)
+    const feedback = asString(body.feedback)
+    if (!feedback) {
+      throw new StaticHttpError('请写下哪里需要修改，AI 会根据这段意见继续调整。')
+    }
+    const conversation = state.conversations.find(
+      (item) => item.id === proposal.conversationId,
+    )!
+    const rejected = rejectProposalState(state, proposal.id, feedback)
+    const userMessage = addMessage(
+      state,
+      conversation.id,
+      'user',
+      `对「${proposal.title}」的修改意见：${feedback}`,
+      { kind: 'rejection-feedback', proposalId: proposal.id },
+    )
+    await persist(state)
+    try {
+      const result = await reviseOutput(state, conversation, proposal, feedback)
+      const proposals = result.proposals.length
+        ? createProposalBatch(state, conversation.id, result.proposals, proposal.id)
+        : []
+      const assistant = addMessage(state, conversation.id, 'assistant', result.reply, {
+        kind: 'creation',
+        revisionOf: proposal.id,
+        proposalIds: proposals.map((item) => item.id),
+      })
+      addEvent(state, {
+        type: 'proposal_revised',
+        category: 'creation',
+        summary: `根据退回意见重新生成了 ${proposals.length} 条提案`,
+        detail: {
+          rejectedProposalId: proposal.id,
+          feedback,
+          reply: result.reply,
+          proposals: proposals.map((item) => proposalContext(state, item)),
+        },
+        conversationId: conversation.id,
+        proposalId: proposal.id,
+        nodeId: null,
+      })
+      await persist(state)
+      return {
+        rejected: proposalContext(state, rejected),
+        userMessage,
+        assistant,
+        proposals: proposals.map((item) => proposalContext(state, item)),
+        conversation,
+      } as T
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? `提案已退回，但 AI 这次没有成功改出新版：${error.message}。`
+          : '提案已退回，但 AI 暂时没有成功改出新版'
+      throw new StaticHttpError(message, 502, {
+        error: message,
+        rejected: proposalContext(state, rejected),
+      })
+    }
+  }
+  if (method === 'GET' && pathname === '/api/approvals') {
+    const decision = url.searchParams.get('decision')
+    return {
+      approvals: state.approvalLogs.filter(
+        (item) => !decision || item.decision === decision,
+      ),
+    } as T
+  }
+  if (method === 'GET' && pathname === '/api/history') {
+    const category = url.searchParams.get('category')
+    const query = (url.searchParams.get('q') || '').toLowerCase()
+    return {
+      events: state.events.filter((item) => {
+        if (category && item.category !== category) return false
+        if (!query) return true
+        return `${item.summary} ${JSON.stringify(item.detail)}`
+          .toLowerCase()
+          .includes(query)
+      }),
+    } as T
+  }
+  if (method === 'PUT' && pathname === '/api/settings/model') {
+    const mode = ['auto', 'demo', 'deepseek'].includes(body.mode)
+      ? body.mode
+      : state.model.mode
+    state.model.mode = mode
+    if (Object.hasOwn(body, 'apiKey') && typeof body.apiKey === 'string') {
+      state.model.apiKey = body.apiKey.trim()
+    }
+    if (asString(body.model)) state.model.model = asString(body.model)
+    if (asString(body.baseUrl)) {
+      state.model.baseUrl = asString(body.baseUrl).replace(/\/+$/, '')
+    }
+    await persist(state)
+    return { ai: configuredAi(state), health: healthResponse(state) } as T
+  }
+  if (method === 'POST' && pathname === '/api/model/probe') {
+    if (body.apiKey && typeof body.apiKey === 'string') {
+      state.model.apiKey = body.apiKey.trim()
+    }
+    if (body.mode) state.model.mode = body.mode
+    if (body.model) state.model.model = body.model
+    if (body.baseUrl) state.model.baseUrl = body.baseUrl.replace(/\/+$/, '')
+    await persist(state)
+    const content = await callDeepSeek(
+      state,
+      [
+        { role: 'system', content: '只回复 OK，不要输出其他内容。' },
+        { role: 'user', content: '连接检查' },
+      ],
+      { jsonMode: false, maxTokens: 8 },
+    )
+    return { ok: true, message: 'DeepSeek 鉴权与生成均正常。', response: content } as T
+  }
+  throw new StaticHttpError(`录制版暂不支持接口：${method} ${pathname}`, 404)
+}
+
+export async function staticRequest<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const state = await getState()
+  return handleRequest<T>(state, path, init)
+}
