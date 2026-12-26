@@ -12,9 +12,11 @@ GitHub Pages 地址：
 
 - 页面、脚本、图标与离线应用壳由 GitHub Pages 通过 HTTPS 提供；
 - 界面采用「编辑式留白」方向：系统字体、单一强调色、正文单栏、问答与审批按需展开；
+- 知识页默认显示可拖拽、缩放、展开收起的树状图，可切换回文档；
+- 创建页支持粘贴长文本和导入 PDF；PDF 通过 DeepSeek OCR 保留版式、表格与页码来源，原文件保存在当前浏览器；
 - 方法论、提案、对话、版本、历史和模型设置保存在当前浏览器的 IndexedDB；
 - 数据和密钥不会上传到 GitHub，也不会自动同步到另一台设备；
-- 没有配置 DeepSeek 密钥时使用明确标识的演示模式；
+- 没有配置 DeepSeek 密钥时会明确提示尚未配置；演示规则只能在设置中主动选择；
 - 在设置面板填入 DeepSeek Key 后，可由浏览器直接调用 DeepSeek；密钥仅保存在当前浏览器；
 - Service Worker 会缓存应用壳，断网时仍能打开页面；实时生成答案仍需要联网。
 
@@ -37,7 +39,7 @@ GitHub Pages 地址：
 
 ### 明确使用演示模式
 
-演示模式不需要外部服务，会完整运行页面、提案、拒绝修改、审批、树、检索与草稿检查，但使用本地规则而不是生成式模型。页面右上角会一直标出「演示模式 · 本地规则」。
+演示模式不需要外部服务，会完整运行页面、提案、拒绝修改、审批、树、检索与草稿检查，但使用本地规则而不是生成式模型。页面会明确标出「演示规则 · 非模型」，不会把它伪装成 DeepSeek 的回答。
 
 ```bash
 cd "/Users/chewang/Desktop/Ai workshop /codex/tutorial/method-vault"
@@ -68,14 +70,15 @@ cp .env.example .env
 ```dotenv
 DEEPSEEK_API_KEY=你的真实密钥
 DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-chat
+DEEPSEEK_MODEL=deepseek-flash
 METHOD_AI_MODE=auto
 ```
 
 - `DEEPSEEK_API_KEY` 只由本地 Node 服务读取；不会进入浏览器、SQLite、Git 文件或日志。
-- `METHOD_AI_MODE=auto`：有 Key 时使用 DeepSeek，没有时进入明确标识的演示模式。
+- 默认模型是 `deepseek-flash`；整理与分析启用思考模式，连接检查关闭思考，避免把推理 token 误判为“没有返回内容”。
+- `METHOD_AI_MODE=auto`：有 Key 时使用 DeepSeek，没有时提示尚未配置，不会静默切换为规则。
 - `METHOD_AI_MODE=deepseek`：强制使用 DeepSeek；鉴权或网络失败时直接显示错误，不会静默切到演示模式。
-- `METHOD_AI_MODE=demo`：始终使用本地演示规则。
+- `METHOD_AI_MODE=demo`：仅在明确设置时使用本地演示规则。
 
 先检查凭证：
 
@@ -102,6 +105,7 @@ method-vault/data/methodology.db
 可通过 `METHODS_DATA_DIR` 更改数据目录。数据库保存：
 
 - 正式方法树与方法版本
+- 原始 PDF、OCR 文本与页码结果（本地版原文件位于 `data/files/`）
 - 待审批、已批准和已退回提案
 - 对话与消息
 - 检索来源、回答和草稿检查结果

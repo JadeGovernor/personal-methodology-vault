@@ -1,5 +1,6 @@
 import type {
   ApprovalLog,
+  Attachment,
   CheckFinding,
   Conversation,
   Entry,
@@ -42,7 +43,7 @@ type ModelSettings = {
 }
 
 type StaticState = {
-  schema: 1
+  schema: 2
   nodes: StoredNode[]
   nodeVersions: NodeVersion[]
   conversations: Conversation[]
@@ -50,6 +51,7 @@ type StaticState = {
   proposals: Proposal[]
   approvalLogs: ApprovalLog[]
   events: HistoryEvent[]
+  attachments: Attachment[]
   model: ModelSettings
 }
 
@@ -68,7 +70,7 @@ const clone = <T>(value: T): T => structuredClone(value)
 
 function defaultState(): StaticState {
   return {
-    schema: 1,
+    schema: 2,
     nodes: [],
     nodeVersions: [],
     conversations: [],
@@ -76,10 +78,11 @@ function defaultState(): StaticState {
     proposals: [],
     approvalLogs: [],
     events: [],
+    attachments: [],
     model: {
       mode: 'auto',
       apiKey: '',
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
       baseUrl: 'https://api.deepseek.com',
     },
   }
@@ -91,10 +94,11 @@ let dbPromise: Promise<IDBDatabase> | null = null
 function openDatabase() {
   if (!dbPromise) {
     dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, 1)
+      const request = indexedDB.open(DB_NAME, 2)
       request.onupgradeneeded = () => {
         const db = request.result
         if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE)
+        if (!db.objectStoreNames.contains('files')) db.createObjectStore('files')
       }
       request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error || new Error('无法打开浏览器本地数据库'))
@@ -121,6 +125,24 @@ async function idbPut(key: string, value: unknown) {
   })
 }
 
+async function idbPutFile(id: string, file: Blob) {
+  const db = await openDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const request = db.transaction('files', 'readwrite').objectStore('files').put(file, id)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function idbGetFile(id: string) {
+  const db = await openDatabase()
+  return new Promise<Blob | undefined>((resolve, reject) => {
+    const request = db.transaction('files', 'readonly').objectStore('files').get(id)
+    request.onsuccess = () => resolve(request.result as Blob | undefined)
+    request.onerror = () => reject(request.error)
+  })
+}
+
 async function getState() {
   if (!statePromise) {
     statePromise = idbGet<StaticState>(STATE_KEY).then((saved) => {
@@ -129,7 +151,16 @@ async function getState() {
       return {
         ...initial,
         ...saved,
-        model: { ...initial.model, ...saved.model },
+        schema: 2,
+        attachments: saved.attachments || [],
+        model: {
+          ...initial.model,
+          ...saved.model,
+          model:
+            saved.model?.model === 'deepseek-chat'
+              ? 'deepseek-flash'
+              : saved.model?.model || 'deepseek-flash',
+        },
       }
     })
   }
@@ -338,6 +369,22 @@ function prepareProposal(
   const rationale =
     asString(raw.rationale).slice(0, 4000) ||
     '为了让这条内容以后更容易被找回来。'
+  const rawReview =
+    raw.review && typeof raw.review === 'object' ? (raw.review as Record<string, any>) : {}
+  const review = raw.review
+    ? {
+        understood: asString(rawReview.understood),
+        corrections: Array.isArray(rawReview.corrections)
+          ? rawReview.corrections.map(asString).filter(Boolean)
+          : [],
+        supplements: Array.isArray(rawReview.supplements)
+          ? rawReview.supplements.map(asString).filter(Boolean)
+          : [],
+        uncertainties: Array.isArray(rawReview.uncertainties)
+          ? rawReview.uncertainties.map(asString).filter(Boolean)
+          : [],
+      }
+    : undefined
   const rawAfter =
     raw.after && typeof raw.after === 'object' ? (raw.after as Record<string, any>) : {}
   const targetNodeId = asString(raw.targetNodeId || raw.target_node_id) || null
@@ -349,6 +396,7 @@ function prepareProposal(
       action,
       title,
       rationale,
+      review,
       targetNodeId: null,
       before: null,
       after: {
@@ -369,6 +417,7 @@ function prepareProposal(
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: {
@@ -391,6 +440,7 @@ function prepareProposal(
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: {
@@ -414,6 +464,7 @@ function prepareProposal(
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: { ...before, status: 'trashed' },
@@ -429,6 +480,7 @@ function prepareProposal(
     action: 'merge',
     title,
     rationale,
+      review,
     targetNodeId,
     before,
     after: {
@@ -755,20 +807,18 @@ function configuredAi(state: StaticState) {
   const settings = state.model
   const hasKey = Boolean(settings.apiKey.trim())
   const resolved =
-    settings.mode === 'demo' || (settings.mode === 'auto' && !hasKey)
-      ? 'demo'
-      : 'deepseek'
+    settings.mode === 'demo' ? 'demo' : hasKey ? 'deepseek' : 'unconfigured'
   return {
-    mode: resolved as 'demo' | 'deepseek',
+    mode: resolved as 'demo' | 'deepseek' | 'unconfigured',
     preference: settings.mode,
     configured: hasKey,
     label:
       resolved === 'demo'
-        ? '演示模式 · 本地规则'
+        ? '演示规则 · 非模型'
         : hasKey
-          ? 'DeepSeek 已配置 · 浏览器直连'
+          ? `DeepSeek ${settings.model.includes('flash') ? 'Flash' : settings.model}`
           : 'DeepSeek 尚未配置',
-    model: settings.model || 'deepseek-chat',
+    model: settings.model || 'deepseek-flash',
     baseUrl: (settings.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, ''),
   }
 }
@@ -787,15 +837,16 @@ function extractJson(content: string): Record<string, any> {
   }
 }
 
-async function callDeepSeek(
+async function callDeepSeekOnce(
   state: StaticState,
   messages: Array<{ role: string; content: string }>,
-  { jsonMode = true, maxTokens = 4000 } = {},
+  { jsonMode = true, maxTokens = 24000, thinking = true, timeoutMs = 150000 } = {},
 ) {
   const config = configuredAi(state)
   if (!state.model.apiKey.trim()) {
     throw new Error('请先在设置里填写 DeepSeek API 密钥')
   }
+  const startedAt = Date.now()
   let response: Response
   try {
     response = await fetch(`${config.baseUrl}/chat/completions`, {
@@ -807,11 +858,13 @@ async function callDeepSeek(
       body: JSON.stringify({
         model: config.model,
         messages,
-        temperature: 0.2,
+        ...(thinking
+          ? { thinking: { type: 'enabled' }, reasoning_effort: 'high' }
+          : { thinking: { type: 'disabled' }, temperature: 0 }),
         max_tokens: maxTokens,
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       }),
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
     if ((error as Error)?.name === 'TimeoutError') {
@@ -831,9 +884,149 @@ async function callDeepSeek(
     )
   }
   const data = await response.json()
-  const content = data?.choices?.[0]?.message?.content
-  if (!content) throw new Error('DeepSeek 没有返回内容')
-  return jsonMode ? extractJson(content) : content
+  const choice = data?.choices?.[0]
+  const content = choice?.message?.content
+  const meta = {
+    provider: 'deepseek',
+    model: data?.model || config.model,
+    latencyMs: Date.now() - startedAt,
+    thinking,
+    finishReason: choice?.finish_reason || null,
+    usage: data?.usage || null,
+  }
+  if (!content || !String(content).trim()) {
+    const reason =
+      meta.finishReason === 'length'
+        ? '模型输出额度已用尽，最终正文为空'
+        : '模型只返回了推理过程，没有返回最终正文'
+    throw new Error(`${reason}。已完成 ${(meta.latencyMs / 1000).toFixed(1)} 秒`)
+  }
+  try {
+    return { value: jsonMode ? extractJson(content) : content, meta }
+  } catch {
+    throw new Error(`模型返回的格式无法识别。已完成 ${(meta.latencyMs / 1000).toFixed(1)} 秒`)
+  }
+}
+
+async function callDeepSeek(
+  state: StaticState,
+  messages: Array<{ role: string; content: string }>,
+  options: {
+    jsonMode?: boolean
+    maxTokens?: number
+    thinking?: boolean
+    timeoutMs?: number
+  } = {},
+) {
+  try {
+    return await callDeepSeekOnce(state, messages, options)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (
+      options.jsonMode !== false &&
+      (message.includes('格式无法识别') || message.includes('最终正文为空'))
+    ) {
+      const retried = await callDeepSeekOnce(state, messages, {
+        ...options,
+        thinking: false,
+        maxTokens: Math.min(Number(options.maxTokens || 16000), 16000),
+      })
+      ;(retried.meta as any).repaired = true
+      return retried
+    }
+    throw error
+  }
+}
+
+function cleanOcrText(value: unknown) {
+  return String(value || '')
+    .replace(/<｜ref｜>/gu, '')
+    .replace(/<｜\/ref｜>/gu, '')
+    .replace(/<｜box｜>\[\[.*?\]\]<｜\/box｜>/gu, '')
+    .replace(/<｜box｜>.*?<｜\/box｜>/gu, '')
+    .trim()
+}
+
+export async function importPdfStatic(file: File): Promise<Attachment> {
+  const state = await getState()
+  if (!state.model.apiKey.trim()) throw new Error('请先在设置中配置 DeepSeek API 密钥')
+  if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+    throw new Error('目前只支持 PDF 文件')
+  }
+  if (file.size > 105 * 1024 * 1024) throw new Error('PDF 超过 100MB 限制')
+  const startedAt = Date.now()
+  const form = new FormData()
+  form.set('purpose', 'rich_layout_recognition')
+  form.set('file', file, file.name)
+  let response: Response
+  try {
+    response = await fetch(`${state.model.baseUrl.replace(/\/+$/, '')}/v1/tools/ocr`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${state.model.apiKey.trim()}` },
+      body: form,
+      signal: AbortSignal.timeout(200000),
+    })
+  } catch (error) {
+    if ((error as Error)?.name === 'TimeoutError') throw new Error('PDF 识别超时，请重试')
+    throw new Error('暂时无法连接 DeepSeek PDF 识别服务')
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    const detail = asString((body as any)?.error?.message)
+    if (response.status === 413) throw new Error('PDF 超过 100MB 限制')
+    if (response.status === 402) throw new Error('DeepSeek 账户余额不足，无法识别 PDF')
+    if (response.status === 401) throw new Error('DeepSeek 凭证无效，请重新配置')
+    throw new Error(
+      `PDF 识别失败（${response.status}）${detail ? `：${detail.slice(0, 120)}` : ''}`,
+    )
+  }
+  const text = (await response.text()).trim()
+  let data: any
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error('PDF 识别结果格式异常，请重试')
+  }
+  const pages = (Array.isArray(data.pages) ? data.pages : []).map((page: any) => ({
+    index: Number(page.index || 0),
+    text: cleanOcrText(page.text),
+    finishReason: page.finish_reason || null,
+  }))
+  const attachment: Attachment = {
+    id: uid('file_'),
+    name: file.name,
+    size: file.size,
+    mime: 'application/pdf',
+    pageCount: Number(data.page_count || pages.length),
+    importedAt: now(),
+    ocrText: pages
+      .map((page: any) => `[第 ${page.index + 1} 页]\n${page.text}`)
+      .join('\n\n'),
+    pages,
+    downloadUrl: `idb://files/${file.name}`,
+    latencyMs: Date.now() - startedAt,
+  } as Attachment
+  await idbPutFile(attachment.id, file)
+  state.attachments.unshift(attachment)
+  await persist(state)
+  return attachment
+}
+
+export async function openPdfStatic(id: string) {
+  const popup = window.open('about:blank', '_blank')
+  const file = await idbGetFile(id)
+  if (!file) {
+    popup?.close()
+    throw new Error('浏览器中没有找到这个原始 PDF')
+  }
+  const url = URL.createObjectURL(file)
+  if (popup) popup.location.href = url
+  else window.location.assign(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
+export async function getPdfStatic(id: string) {
+  return idbGetFile(id)
 }
 
 function compactContent(content: MethodContent) {
@@ -885,11 +1078,13 @@ function creationSystemPrompt(context: unknown) {
 6. 新建分支下再建子方法时，分支提案给出 tempKey（如 branch-1），子提案 parentId 写 "@proposal:branch-1"。
 7. update 的数组字段是替换后的完整数组，基于 relevantDetails 保留原内容。
 8. 信息明显不足时先问 1-3 个问题并返回空 proposals。
+9. 必须先用思考模式理解完整输入，再主动纠错、补漏和补充边界；不能机械复述。
+10. 原文整理、AI 纠错、AI 补充和不确定项必须分开标注。
 
 正式树：${JSON.stringify(context)}
 
 只输出 JSON：
-{"reply":"中文回复","ready":true,"proposals":[{"action":"create|update|move|delete|merge","title":"简短动作名","rationale":"为什么这样归位","targetNodeId":"已有方法 id 或 null","parentId":"位置 id、@proposal:tempKey 或 null","tempKey":"仅新建父分支","sourceNodeId":"仅 merge","after":{"title":"正式标题","content":{"whenToUse":"可空","coreLogic":"可空","steps":["步骤"],"pitfalls":["易漏点"],"checks":[{"text":"检查项","required":true}],"examples":["例子"]}}}]}`
+{"reply":"中文回复","ready":true,"analysis":{"understood":"理解到的核心意思","structure":["整理后的结构"],"corrections":[{"original":"原文问题","correction":"纠正","reason":"原因"}],"supplements":[{"point":"AI补充","reason":"原因","kind":"supplement"}],"uncertainties":["不确定点"]},"proposals":[{"action":"create|update|move|delete|merge","title":"简短动作名","rationale":"为什么这样归位","review":{"understood":"针对该方法的理解","corrections":["采纳的纠错"],"supplements":["采纳的补全"],"uncertainties":["待确认点"]},"targetNodeId":"已有方法 id 或 null","parentId":"位置 id、@proposal:tempKey 或 null","tempKey":"仅新建父分支","sourceNodeId":"仅 merge","after":{"title":"正式标题","content":{"whenToUse":"可空","coreLogic":"可空","steps":["步骤"],"pitfalls":["易漏点"],"checks":[{"text":"检查项","required":true}],"examples":["例子"]}}}]}`
 }
 
 function demoStepsFromText(text: string) {
@@ -1191,6 +1386,7 @@ function normalizeModelOutput(result: Record<string, any>) {
     reply: asString(result.reply) || '我看过你的内容了，还没有形成可以写入的方法草案。',
     ready: Boolean(result.ready),
     proposals: Array.isArray(result.proposals) ? result.proposals : [],
+    analysis: result.analysis && typeof result.analysis === 'object' ? result.analysis : null,
   }
 }
 
@@ -1201,12 +1397,18 @@ async function generateCreationOutput(
 ) {
   const config = configuredAi(state)
   const methods = activeMethods(state)
-  if (config.mode === 'demo') return demoCreationResult(methods, messages)
+  if (config.mode === 'demo') {
+    return {
+      ...demoCreationResult(methods, messages),
+      meta: { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false },
+    }
+  }
+  if (config.mode !== 'deepseek') throw new Error('请先配置 DeepSeek API 密钥')
   const latest = messages.filter((item) => item.role === 'user').at(-1)?.content || ''
   const relevant = searchApproved(methods, latest, { limit: 14, threshold: 1.5 }).map(
     (item) => item.node.id,
   )
-  const result = await callDeepSeek(
+  const response = await callDeepSeek(
     state,
     [
       {
@@ -1215,12 +1417,12 @@ async function generateCreationOutput(
       },
       ...messages.slice(-18).map((message) => ({
         role: message.role === 'assistant' ? 'assistant' : 'user',
-        content: message.content,
+        content: String(message.metadata?.modelContent || message.content),
       })),
     ],
-    { maxTokens: 6000 },
+    { maxTokens: 24000, thinking: true },
   )
-  return normalizeModelOutput(result)
+  return { ...normalizeModelOutput(response.value), meta: response.meta }
 }
 
 async function reviseOutput(
@@ -1229,9 +1431,15 @@ async function reviseOutput(
   proposal: Proposal,
   feedback: string,
 ) {
-  if (configuredAi(state).mode === 'demo') return demoRevisionResult(proposal, feedback)
+  if (configuredAi(state).mode === 'demo') {
+    return {
+      ...demoRevisionResult(proposal, feedback),
+      meta: { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false },
+    }
+  }
+  if (configuredAi(state).mode !== 'deepseek') throw new Error('请先配置 DeepSeek API 密钥')
   const methods = activeMethods(state)
-  const result = await callDeepSeek(
+  const response = await callDeepSeek(
     state,
     [
       {
@@ -1240,16 +1448,16 @@ async function reviseOutput(
       },
       ...conversationMessageList(state, conversation.id, 12).map((message) => ({
         role: message.role === 'assistant' ? 'assistant' : 'user',
-        content: message.content,
+        content: String(message.metadata?.modelContent || message.content),
       })),
       {
         role: 'user',
         content: `请根据我的拒绝意见修改下面的提案，并输出替代提案，不要重复输出旧提案。\n被拒绝的提案：${JSON.stringify(proposal)}\n我的意见：${feedback}`,
       },
     ],
-    { maxTokens: 6000 },
+    { maxTokens: 24000, thinking: true },
   )
-  return normalizeModelOutput(result)
+  return { ...normalizeModelOutput(response.value), meta: response.meta }
 }
 
 function sourceBundle(nodes: MethodNode[]) {
@@ -1292,18 +1500,20 @@ async function realAnswer(
           : question,
       },
     ],
-    { maxTokens: 2600 },
+    { maxTokens: 12000, thinking: true },
   )
+  const modelResponse = response.value
   const validIds = new Set(nodes.map((node) => node.id))
-  const usedIds = Array.isArray(response.usedSourceIds)
-    ? response.usedSourceIds.filter((id: string) => validIds.has(id))
+  const usedIds = Array.isArray(modelResponse.usedSourceIds)
+    ? modelResponse.usedSourceIds.filter((id: string) => validIds.has(id))
     : []
-  const found = response.found !== false && usedIds.length > 0
+  const found = modelResponse.found !== false && usedIds.length > 0
   return {
     found,
-    answer: asString(response.answer),
+    answer: asString(modelResponse.answer),
     usedIds,
     nodes: found ? nodes.filter((node) => usedIds.includes(node.id)) : [],
+    meta: response.meta,
   }
 }
 
@@ -1455,11 +1665,12 @@ covered 是明确做到的内容；missing 是具体缺少的处理；unclear �
       },
       { role: 'user', content: draft },
     ],
-    { maxTokens: 5000 },
+    { maxTokens: 18000, thinking: true },
   )
+  const modelResponse = response.value
   const validIds = new Set(nodes.map((node) => node.id))
-  const usedIds = Array.isArray(response.usedSourceIds)
-    ? response.usedSourceIds.filter((id: string) => validIds.has(id))
+  const usedIds = Array.isArray(modelResponse.usedSourceIds)
+    ? modelResponse.usedSourceIds.filter((id: string) => validIds.has(id))
     : []
   const filterItems = (items: unknown): CheckFinding[] =>
     (Array.isArray(items) ? items : [])
@@ -1475,16 +1686,17 @@ covered 是明确做到的内容；missing 是具体缺少的处理；unclear �
         question: asString(item.question),
       }))
   return {
-    found: response.found !== false && usedIds.length > 0,
-    answer: asString(response.answer),
+    found: modelResponse.found !== false && usedIds.length > 0,
+    answer: asString(modelResponse.answer),
     usedIds,
     nodes: nodes.filter((node) => usedIds.includes(node.id)),
-    covered: filterItems(response.covered),
-    missing: filterItems(response.missing),
-    unclear: filterItems(response.unclear),
-    extraSuggestions: Array.isArray(response.extraSuggestions)
-      ? response.extraSuggestions.map(asString).filter(Boolean)
+    covered: filterItems(modelResponse.covered),
+    missing: filterItems(modelResponse.missing),
+    unclear: filterItems(modelResponse.unclear),
+    extraSuggestions: Array.isArray(modelResponse.extraSuggestions)
+      ? modelResponse.extraSuggestions.map(asString).filter(Boolean)
       : [],
+    meta: response.meta,
   }
 }
 
@@ -1522,9 +1734,11 @@ async function creationMessage(
   state: StaticState,
   conversation: Conversation,
   content: string,
+  extraMetadata: Record<string, unknown> = {},
 ) {
   const userMessage = addMessage(state, conversation.id, 'user', content, {
     kind: 'creation',
+    ...extraMetadata,
   })
   if (conversation.title === '新建方法') {
     conversation.title = content.replace(/\s+/g, ' ').slice(0, 32) || '新建方法'
@@ -1550,6 +1764,8 @@ async function creationMessage(
   const assistant = addMessage(state, conversation.id, 'assistant', result.reply, {
     kind: 'creation',
     proposalIds: proposals.map((item) => item.id),
+    analysis: (result as any).analysis || null,
+    ...((result as any).meta || {}),
   })
   addEvent(state, {
     type: 'creation_ai_reply',
@@ -1582,12 +1798,15 @@ async function lookupMessage(
   let result
   if (configuredAi(state).mode === 'deepseek') {
     result = await realAnswer(state, conversation, question)
-  } else {
+  } else if (configuredAi(state).mode === 'demo') {
     const ranked = searchApproved(activeMethods(state), question, {
       limit: 4,
       threshold: 6,
     })
     result = demoAnswer(question, ranked)
+    ;(result as any).meta = { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false }
+  } else {
+    throw new Error('请先配置 DeepSeek API 密钥')
   }
   if (!result) {
     result = {
@@ -1607,6 +1826,7 @@ async function lookupMessage(
     mustChecks,
     usedSourceIds: result.usedIds,
     modelMode: configuredAi(state).mode,
+    ...((result as any).meta || {}),
   })
   addEvent(state, {
     type: result.found ? 'lookup_answered' : 'lookup_not_found',
@@ -1622,6 +1842,7 @@ async function lookupMessage(
       mustChecks,
       usedSourceIds: sources.map((source) => source.id),
       modelMode: configuredAi(state).mode,
+      ...((result as any).meta || {}),
     },
     conversationId: conversation.id,
     proposalId: null,
@@ -1640,12 +1861,15 @@ async function checkMessage(state: StaticState, conversation: Conversation, draf
   let result
   if (configuredAi(state).mode === 'deepseek') {
     result = await realCheck(state, draft)
-  } else {
+  } else if (configuredAi(state).mode === 'demo') {
     const ranked = searchApproved(activeMethods(state), draft, {
       limit: 4,
       threshold: 2.4,
     })
     result = demoCheck(draft, ranked)
+    ;(result as any).meta = { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false }
+  } else {
+    throw new Error('请先配置 DeepSeek API 密钥')
   }
   if (!result) {
     result = {
@@ -1671,6 +1895,7 @@ async function checkMessage(state: StaticState, conversation: Conversation, draf
     unclear: result.unclear,
     extraSuggestions: result.extraSuggestions,
     modelMode: configuredAi(state).mode,
+    ...((result as any).meta || {}),
   })
   addEvent(state, {
     type: 'draft_checked',
@@ -1686,6 +1911,7 @@ async function checkMessage(state: StaticState, conversation: Conversation, draf
       unclear: result.unclear,
       extraSuggestions: result.extraSuggestions,
       modelMode: configuredAi(state).mode,
+      ...((result as any).meta || {}),
     },
     conversationId: conversation.id,
     proposalId: null,
@@ -1801,11 +2027,42 @@ async function handleRequest<T>(
     const conversation = state.conversations.find((item) => item.id === match![1])
     if (!conversation) throw new StaticHttpError('对话不存在', 404)
     const content = asString(body.content)
-    if (!content) throw new StaticHttpError('请先写下你想说的话或要检查的内容')
+    const attachmentIds = Array.isArray(body.attachmentIds)
+      ? body.attachmentIds.filter((id: unknown) => typeof id === 'string')
+      : []
+    const attachments = attachmentIds
+      .map((id: string) => state.attachments.find((item) => item.id === id))
+      .filter(Boolean) as Attachment[]
+    if (!content && !attachments.length) {
+      throw new StaticHttpError('请先写下你想说的话、导入 PDF，或要检查的内容')
+    }
+    const displayContent =
+      content || `请整理这些 PDF：${attachments.map((item) => item.name).join('、')}`
+    const modelContent = [
+      content,
+      ...attachments.map(
+        (item) =>
+          `\n\n[PDF 附件：${item.name}，共 ${item.pageCount} 页]\n${item.ocrText}`,
+      ),
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const publicAttachments = attachments.map((item) => ({
+      id: item.id,
+      name: item.name,
+      size: item.size,
+      mime: item.mime,
+      pageCount: item.pageCount,
+      importedAt: item.importedAt,
+      downloadUrl: item.downloadUrl,
+    }))
     try {
       const result =
         conversation.mode === 'create'
-          ? await creationMessage(state, conversation, content)
+          ? await creationMessage(state, conversation, displayContent, {
+              attachments: publicAttachments,
+              modelContent,
+            })
           : conversation.mode === 'ask'
             ? await lookupMessage(state, conversation, content)
             : await checkMessage(state, conversation, content)
@@ -1926,6 +2183,8 @@ async function handleRequest<T>(
         kind: 'creation',
         revisionOf: proposal.id,
         proposalIds: proposals.map((item) => item.id),
+        analysis: (result as any).analysis || null,
+        ...((result as any).meta || {}),
       })
       addEvent(state, {
         type: 'proposal_revised',
@@ -2004,15 +2263,20 @@ async function handleRequest<T>(
     if (body.model) state.model.model = body.model
     if (body.baseUrl) state.model.baseUrl = body.baseUrl.replace(/\/+$/, '')
     await persist(state)
-    const content = await callDeepSeek(
+    const result = await callDeepSeek(
       state,
       [
         { role: 'system', content: '只回复 OK，不要输出其他内容。' },
         { role: 'user', content: '连接检查' },
       ],
-      { jsonMode: false, maxTokens: 8 },
+      { jsonMode: false, maxTokens: 32, thinking: false, timeoutMs: 30000 },
     )
-    return { ok: true, message: 'DeepSeek 鉴权与生成均正常。', response: content } as T
+    return {
+      ok: true,
+      message: `DeepSeek 鉴权与生成正常（${(result.meta.latencyMs / 1000).toFixed(1)} 秒）。`,
+      model: result.meta.model,
+      latencyMs: result.meta.latencyMs,
+    } as T
   }
   throw new StaticHttpError(`录制版暂不支持接口：${method} ${pathname}`, 404)
 }

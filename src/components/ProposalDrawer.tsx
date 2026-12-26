@@ -280,16 +280,6 @@ export function ProposalDrawer({
         </header>
 
         <div className="drawer-scroll">
-          <div className="drawer-safety-note">
-            <span>
-              <AlertCircle size={17} />
-            </span>
-            <p>
-              <strong>这里仍不是正式内容。</strong>
-              你的修改可以先保存到待审批区；只有点击“批准并写入”，地图和检索才会使用它。
-            </p>
-          </div>
-
           {dependencyBlocked && (
             <div className="dependency-warning">
               <ListPlus size={17} />
@@ -305,11 +295,42 @@ export function ProposalDrawer({
           )}
 
           <section className="drawer-section">
+            {proposal.review?.understood && (
+              <div className="proposal-review">
+                <h3>整理与补全</h3>
+                <div>
+                  <span>核心意思</span>
+                  <p>{proposal.review.understood}</p>
+                </div>
+                {proposal.review.corrections?.length ? (
+                  <div>
+                    <span>纠正</span>
+                    {proposal.review.corrections.map((item, index) => (
+                      <p key={index}>{item}</p>
+                    ))}
+                  </div>
+                ) : null}
+                {proposal.review.supplements?.length ? (
+                  <div>
+                    <span>AI 补全</span>
+                    {proposal.review.supplements.map((item, index) => (
+                      <p key={index}>{item}</p>
+                    ))}
+                  </div>
+                ) : null}
+                {proposal.review.uncertainties?.length ? (
+                  <div>
+                    <span>仍需确认</span>
+                    {proposal.review.uncertainties.map((item, index) => (
+                      <p key={index}>{item}</p>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )}
             <div className="drawer-section-heading">
-              <span className="section-step">01</span>
               <div>
-                <h3>是什么动作，放在哪里</h3>
-                <p>先把归属和改动看清楚。</p>
+                <h3>写入位置与变化</h3>
               </div>
             </div>
             <ProposalDiff
@@ -320,37 +341,13 @@ export function ProposalDrawer({
             />
           </section>
 
-          <section className="drawer-section">
-            <div className="drawer-section-heading">
-              <span className="section-step">02</span>
-              <div>
-                <h3>为什么建议这么放</h3>
-                <p>理由可以改，最终写入位置由你决定。</p>
-              </div>
-            </div>
-            <label className="form-field">
-              <span>提案动作名</span>
-              <input value={title} onChange={(event) => setTitle(event.target.value)} />
-            </label>
-            <label className="form-field">
-              <span>建议理由</span>
-              <textarea
-                rows={3}
-                value={rationale}
-                onChange={(event) => setRationale(event.target.value)}
-              />
-            </label>
-          </section>
-
           {(proposal.action === 'create' ||
             proposal.action === 'update' ||
             proposal.action === 'move') && (
             <section className="drawer-section">
               <div className="drawer-section-heading">
-                <span className="section-step">03</span>
                 <div>
-                  <h3>批准前，按你的读法改到顺手</h3>
-                  <p>标题、归属、步骤、必查项和例子都可以在提交前调整。</p>
+                  <h3>内容</h3>
                 </div>
               </div>
 

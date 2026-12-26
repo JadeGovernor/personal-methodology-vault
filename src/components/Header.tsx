@@ -89,7 +89,10 @@ export function Header({
         )}
         <button
           type="button"
-          className={cn('model-chip', ai?.mode === 'demo' && 'is-demo')}
+          className={cn(
+            'model-chip',
+            (ai?.mode === 'demo' || ai?.mode === 'unconfigured') && 'is-demo',
+          )}
           onClick={onOpenSettings}
           title="查看模型与本地数据配置"
         >

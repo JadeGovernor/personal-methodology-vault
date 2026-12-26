@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeFile } from 'node:fs/promises'
 import express from 'express'
 import { Store } from './db.mjs'
 import { createAiService } from './ai.mjs'
@@ -11,6 +12,7 @@ import {
   normalizeContent,
   parseIdList,
   slugTitle,
+  uid,
 } from './utils.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -72,6 +74,58 @@ app.get('/api/methods', (_req, res) => {
   res.json({ methods: store.getAllNodes() })
 })
 
+app.post(
+  '/api/files/import',
+  express.raw({ type: 'application/pdf', limit: '105mb' }),
+  async (req, res) => {
+    try {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return apiError(res, '请选择有效的 PDF 文件')
+      }
+      if (req.body.length > 105 * 1024 * 1024) {
+        return apiError(res, 'PDF 超过 100MB 限制', 413)
+      }
+      const filename = decodeURIComponent(
+        String(req.headers['x-file-name'] || 'document.pdf'),
+      ).slice(0, 240)
+      const recognized = await ai.recognizePdf(req.body, filename)
+      const id = uid('file_')
+      const filePath = path.join(store.filesDir, `${id}.pdf`)
+      await writeFile(filePath, req.body)
+      const attachment = store.createAttachment({
+        id,
+        name: filename,
+        size: req.body.length,
+        mime: 'application/pdf',
+        filePath,
+        pageCount: recognized.pageCount,
+        ocrText: recognized.ocrText,
+        pages: recognized.pages,
+      })
+      res.status(201).json({
+        attachment: {
+          id: attachment.id,
+          name: attachment.name,
+          size: attachment.size,
+          mime: attachment.mime,
+          pageCount: attachment.pageCount,
+          importedAt: attachment.importedAt,
+          downloadUrl: `/api/files/${attachment.id}`,
+          latencyMs: recognized.latencyMs,
+        },
+      })
+    } catch (error) {
+      apiError(res, error, 502)
+    }
+  },
+)
+
+app.get('/api/files/:id', (req, res) => {
+  const attachment = store.getAttachment(req.params.id)
+  if (!attachment) return apiError(res, '没有找到这个 PDF', 404)
+  res.download(attachment.filePath, attachment.name)
+})
+
 app.get('/api/methods/:id', (req, res) => {
   const method = store.getNode(req.params.id)
   if (!method) return apiError(res, '没有找到这条方法', 404)
@@ -107,16 +161,43 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
   const conversation = store.getConversation(req.params.id)
   if (!conversation) return apiError(res, '对话不存在', 404)
   const content = asString(req.body?.content)
-  if (!content) return apiError(res, '请先写下你想说的话或要检查的内容')
+  const attachmentIds = parseIdList(req.body?.attachmentIds)
+  const attachments = attachmentIds.map((id) => store.getAttachment(id)).filter(Boolean)
+  if (!content && attachments.length === 0) {
+    return apiError(res, '请先写下你想说的话、导入 PDF，或要检查的内容')
+  }
   if (content.length > 50000) return apiError(res, '一次输入的内容太长了，请控制在 5 万字以内')
 
+  const displayContent =
+    content || `请整理这些 PDF：${attachments.map((item) => item.name).join('、')}`
+  const modelContent = [
+    content,
+    ...attachments.map(
+      (item) =>
+        `\n\n[PDF 附件：${item.name}，共 ${item.pageCount} 页]\n${item.ocrText}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join('\n')
   const userMessage = store.addMessage(conversation.id, {
     role: 'user',
-    content,
-    metadata: { kind: conversation.mode },
+    content: displayContent,
+    metadata: {
+      kind: conversation.mode,
+      attachments: attachments.map((item) => ({
+        id: item.id,
+        name: item.name,
+        size: item.size,
+        mime: item.mime,
+        pageCount: item.pageCount,
+        importedAt: item.importedAt,
+        downloadUrl: `/api/files/${item.id}`,
+      })),
+      modelContent,
+    },
   })
   if (conversation.title === '新建方法' || conversation.title === '提问' || conversation.title === '新建对话') {
-    store.updateConversation(conversation.id, { title: slugTitle(content) })
+    store.updateConversation(conversation.id, { title: slugTitle(displayContent) })
   }
 
   try {
@@ -124,8 +205,8 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
       store.addEvent({
         type: 'creation_user_message',
         category: 'creation',
-        summary: `提出整理需求：${slugTitle(content, '一段想法')}`,
-        detail: { question: content, conversationId: conversation.id },
+        summary: `提出整理需求：${slugTitle(displayContent, '一段想法')}`,
+        detail: { question: displayContent, attachmentIds, conversationId: conversation.id },
         conversationId: conversation.id,
       })
       const result = await ai.generateCreation(conversation, store.listMessages(conversation.id))
@@ -137,7 +218,7 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
             ? `AI 生成 ${result.proposals.length} 条待审批提案`
             : 'AI 追问了补充信息',
         detail: {
-          question: content,
+          question: displayContent,
           reply: result.assistant.content,
           proposals: result.proposals.map(proposalWithContext),
         },

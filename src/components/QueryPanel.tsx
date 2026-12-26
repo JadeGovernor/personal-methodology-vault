@@ -396,6 +396,14 @@ export function QueryPanel({
                   </div>
                 </div>
                 <div className="answer-text">{message.content}</div>
+                {metadata.model && (
+                  <div className="response-model">
+                    {metadata.model}
+                    {typeof metadata.latencyMs === 'number' && metadata.latencyMs > 0
+                      ? ` · ${(metadata.latencyMs / 1000).toFixed(1)} 秒`
+                      : ''}
+                  </div>
+                )}
 
                 {metadata.kind === 'lookup' && mustChecks.length > 0 && (
                   <section className="must-check-panel">

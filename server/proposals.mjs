@@ -11,6 +11,20 @@ function nodePayload(node) {
   }
 }
 
+function normalizeReview(value) {
+  if (!value || typeof value !== 'object') return null
+  const list = (items) =>
+    Array.isArray(items)
+      ? items.map((item) => asString(item)).filter(Boolean).slice(0, 12)
+      : []
+  return {
+    understood: asString(value.understood).slice(0, 2000),
+    corrections: list(value.corrections),
+    supplements: list(value.supplements),
+    uncertainties: list(value.uncertainties),
+  }
+}
+
 function mergeContent(baseValue, patchValue = {}) {
   const base = normalizeContent(baseValue)
   const patch = patchValue && typeof patchValue === 'object' ? patchValue : {}
@@ -31,6 +45,7 @@ export function prepareProposal(store, raw, index = 0) {
   if (!ACTIONS.has(action)) return null
   const title = clampText(raw.title, 160) || `建议${index + 1}`
   const rationale = clampText(raw.rationale, 4000) || '为了让这条内容以后更容易被找回来。'
+  const review = normalizeReview(raw.review)
   const targetNodeId = asString(raw.targetNodeId || raw.target_node_id) || null
   const rawAfter = raw.after && typeof raw.after === 'object' ? raw.after : {}
 
@@ -43,6 +58,7 @@ export function prepareProposal(store, raw, index = 0) {
       action,
       title,
       rationale,
+      review,
       targetNodeId: null,
       before: null,
       after: {
@@ -74,6 +90,7 @@ export function prepareProposal(store, raw, index = 0) {
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: {
@@ -97,6 +114,7 @@ export function prepareProposal(store, raw, index = 0) {
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: {
@@ -113,6 +131,7 @@ export function prepareProposal(store, raw, index = 0) {
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: { ...before, status: 'trashed' },
@@ -129,6 +148,7 @@ export function prepareProposal(store, raw, index = 0) {
       action,
       title,
       rationale,
+      review,
       targetNodeId,
       before,
       after: {

@@ -25,7 +25,7 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
   const staticApp = health?.runtime === 'static'
   const ai = health?.ai
   const [mode, setMode] = useState<'auto' | 'demo' | 'deepseek'>('auto')
-  const [model, setModel] = useState('deepseek-chat')
+  const [model, setModel] = useState('deepseek-flash')
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com')
   const [apiKey, setApiKey] = useState('')
   const [revealKey, setRevealKey] = useState(false)
@@ -35,7 +35,7 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
 
   useEffect(() => {
     if (!open) return
-    setModel(ai?.model || 'deepseek-chat')
+    setModel(ai?.model || 'deepseek-flash')
     setBaseUrl(ai?.baseUrl || 'https://api.deepseek.com')
     setMode(ai?.preference || 'auto')
     setApiKey('')
@@ -123,15 +123,9 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
         <button className="icon-button dialog-close" onClick={onClose} aria-label="关闭">
           <X size={19} />
         </button>
-        <span className="eyebrow">{staticApp ? 'GitHub Pages · PWA 设置' : '本机设置'}</span>
-        <h2 id="settings-title">
-          {staticApp ? '模型与数据都留在这个浏览器里' : '模型与数据都留在这台电脑上'}
-        </h2>
-        <p className="dialog-lead">
-          {staticApp
-            ? '部署版没有你的私有服务器。正式方法、提案、对话与历史保存在当前浏览器的 IndexedDB；它们不会自动同步到另一台设备。'
-            : '页面只负责整理和检索。正式方法、提案、对话与审批记录都会保存在本机 SQLite 数据库里。'}
-        </p>
+        <span className="eyebrow">设置</span>
+        <h2 id="settings-title">模型与数据</h2>
+        {staticApp && <p className="dialog-lead">数据只保存在当前浏览器。</p>}
 
         <div className="settings-grid">
           <div className="settings-card">
@@ -165,8 +159,7 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
             <div className="static-form-title">
               <KeyRound size={18} />
               <div>
-                <strong>DeepSeek 浏览器直连</strong>
-                <p>密钥只保存在当前浏览器的本地数据库，不会进入 GitHub、日志或页面源码。</p>
+                <strong>DeepSeek</strong>
               </div>
             </div>
             <div className="static-form-grid">
@@ -179,9 +172,9 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
                       setMode(event.target.value as 'auto' | 'demo' | 'deepseek')
                     }
                   >
-                    <option value="auto">自动（有密钥用 DeepSeek）</option>
-                    <option value="demo">始终使用演示模式</option>
-                    <option value="deepseek">强制 DeepSeek（失败时明确报错）</option>
+                    <option value="auto">自动</option>
+                    <option value="demo">演示规则（非模型）</option>
+                    <option value="deepseek">DeepSeek</option>
                   </select>
                 </div>
               </label>
@@ -279,8 +272,7 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
             <div>
               <strong>固定到程序坞</strong>
               <p>
-                在 macOS Safari 中打开已部署网址，选择「文件 → 添加到程序坞」；Chrome
-                可在地址栏安装应用或选择「投放、保存和共享 → 将页面作为应用安装」。
+                Safari：文件 → 添加到程序坞。Chrome：地址栏安装应用。
               </p>
             </div>
           </div>

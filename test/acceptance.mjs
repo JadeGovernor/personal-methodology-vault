@@ -58,7 +58,7 @@ async function readStaticState() {
   return statePage.evaluate(
     () =>
       new Promise((resolve, reject) => {
-        const request = indexedDB.open('personal-methodology-vault', 1)
+        const request = indexedDB.open('personal-methodology-vault', 2)
         request.onerror = () => reject(request.error)
         request.onsuccess = () => {
           const db = request.result
@@ -154,6 +154,43 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
   const page = await context.newPage()
   statePage = page
+  if (staticTarget) {
+    await page.goto(`${base}/`, { waitUntil: 'networkidle' })
+    await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const request = indexedDB.open('personal-methodology-vault', 2)
+          request.onerror = () => reject(request.error)
+          request.onsuccess = () => {
+            const db = request.result
+            const tx = db.transaction('app', 'readwrite')
+            tx.objectStore('app').put(
+              {
+                schema: 2,
+                nodes: [],
+                nodeVersions: [],
+                conversations: [],
+                messages: [],
+                proposals: [],
+                approvalLogs: [],
+                events: [],
+                attachments: [],
+                model: {
+                  mode: 'demo',
+                  apiKey: '',
+                  model: 'deepseek-flash',
+                  baseUrl: 'https://api.deepseek.com',
+                },
+              },
+              'state-v1',
+            )
+            tx.oncomplete = () => resolve(true)
+            tx.onerror = () => reject(tx.error)
+          }
+        }),
+    )
+    await page.reload({ waitUntil: 'networkidle' })
+  }
   const browserErrors = []
   page.on('pageerror', (error) => browserErrors.push(error.message))
   page.on('console', (message) => {
@@ -213,6 +250,10 @@ try {
 
   // 用例 1：从想法到提案，正式树保持不变，手动修改后批准。
   await go('create')
+  check(
+    (await page.getByTestId('pdf-import').count()) === 1,
+    '对话输入区应提供 PDF 导入入口',
+  )
   await sendCreate('写 PRD 时我总忘了想失败场景和兜底', '请补充三点')
   check((await pending()).length === 0, '第一轮模糊想法不应直接生成正式内容或提案')
   check((await methods()).length === 0, '第一轮对话后正式树仍应为空')
@@ -502,8 +543,21 @@ try {
 
   // 另一个浏览器上下文里的页面不会自动收到第一个页面审批的通知，刷新后验证落盘结果。
   await freshPage.reload({ waitUntil: 'networkidle' })
-  await freshPage.locator('.tree-title', { hasText: '上线与验证' }).waitFor()
-  await freshPage.locator('.tree-title', { hasText: '上线复盘' }).click()
+  await freshPage.locator('.method-graph').waitFor()
+  check(
+    (await freshPage.getByTestId('view-graph').getAttribute('aria-selected')) === 'true',
+    '知识页首次打开应默认显示树状图',
+  )
+  const zoomBefore = await freshPage.locator('.graph-controls span').innerText()
+  await freshPage.locator('.graph-controls button').first().click()
+  const zoomAfter = await freshPage.locator('.graph-controls span').innerText()
+  check(zoomBefore !== zoomAfter, '树状图缩放按钮应改变缩放比例')
+  await freshPage.locator('.graph-node-main', { hasText: '上线复盘' }).click()
+  await freshPage.locator('.method-detail').waitFor()
+  check(
+    (await freshPage.getByTestId('view-document').getAttribute('aria-selected')) === 'true',
+    '点击树图节点应打开对应文档',
+  )
   check(
     (await freshPage.locator('.method-detail').innerText()).includes('看核心指标'),
     '地图新路径下仍能打开原方法内容',

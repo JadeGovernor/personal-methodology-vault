@@ -1,0 +1,338 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ChevronDown,
+  ChevronRight,
+  LocateFixed,
+  Minus,
+  Plus,
+  Search,
+} from 'lucide-react'
+import type { MethodNode } from '../types'
+import { cn } from '../utils'
+
+type Props = {
+  methods: MethodNode[]
+  selectedId: string | null
+  onOpen: (id: string) => void
+  onCreate: () => void
+}
+
+type PositionedNode = {
+  node: MethodNode
+  depth: number
+  x: number
+  y: number
+  childCount: number
+}
+
+type Transform = { x: number; y: number; scale: number }
+
+const NODE_WIDTH = 204
+const NODE_HEIGHT = 58
+const X_GAP = 78
+const Y_GAP = 22
+
+export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [query, setQuery] = useState('')
+  const [transform, setTransform] = useState<Transform>({ x: 70, y: 70, scale: 0.9 })
+  const drag = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    originX: number
+    originY: number
+  } | null>(null)
+
+  const layout = useMemo(() => {
+    const byParent = new Map<string | null, MethodNode[]>()
+    for (const node of methods) {
+      const list = byParent.get(node.parentId) || []
+      list.push(node)
+      byParent.set(node.parentId, list)
+    }
+    for (const list of byParent.values()) list.sort((a, b) => a.position - b.position)
+
+    const nodes: PositionedNode[] = []
+    const edges: Array<{ from: PositionedNode; to: PositionedNode }> = []
+    let row = 0
+
+    const visit = (node: MethodNode, depth: number): PositionedNode => {
+      const children = collapsed.has(node.id) ? [] : byParent.get(node.id) || []
+      let y: number
+      if (!children.length) {
+        y = 60 + row * (NODE_HEIGHT + Y_GAP)
+        row += 1
+      } else {
+        const childPositions = children.map((child) => visit(child, depth + 1))
+        y =
+          (childPositions[0].y +
+            childPositions[childPositions.length - 1].y) /
+          2
+      }
+      const positioned: PositionedNode = {
+        node,
+        depth,
+        x: 60 + depth * (NODE_WIDTH + X_GAP),
+        y,
+        childCount: byParent.get(node.id)?.length || 0,
+      }
+      nodes.push(positioned)
+      for (const child of nodes.filter(
+        (item) => item.node.parentId === node.id,
+      )) {
+        edges.push({ from: positioned, to: child })
+      }
+      return positioned
+    }
+
+    for (const root of byParent.get(null) || []) visit(root, 0)
+    const width =
+      Math.max(...nodes.map((item) => item.x + NODE_WIDTH), NODE_WIDTH) + 60
+    const height =
+      Math.max(...nodes.map((item) => item.y + NODE_HEIGHT), NODE_HEIGHT) + 60
+    return { nodes, edges, width, height }
+  }, [methods, collapsed])
+
+  const fit = () => {
+    const element = containerRef.current
+    if (!element || !layout.nodes.length) return
+    const rect = element.getBoundingClientRect()
+    const scale = Math.max(
+      0.35,
+      Math.min(
+        1.05,
+        Math.min((rect.width - 80) / layout.width, (rect.height - 80) / layout.height),
+      ),
+    )
+    setTransform({
+      x: (rect.width - layout.width * scale) / 2,
+      y: (rect.height - layout.height * scale) / 2,
+      scale,
+    })
+  }
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(fit)
+    const element = containerRef.current
+    const observer =
+      typeof ResizeObserver !== 'undefined' && element
+        ? new ResizeObserver(() => fit())
+        : null
+    if (element && observer) observer.observe(element)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer?.disconnect()
+    }
+    // Layout dimensions are the only inputs that require refitting.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout.width, layout.height])
+
+  const zoomAt = (nextScale: number, centerX: number, centerY: number) => {
+    setTransform((current) => {
+      const scale = Math.max(0.32, Math.min(1.8, nextScale))
+      const ratio = scale / current.scale
+      return {
+        scale,
+        x: centerX - (centerX - current.x) * ratio,
+        y: centerY - (centerY - current.y) * ratio,
+      }
+    })
+  }
+
+  const zoomCenter = (factor: number) => {
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    zoomAt(transform.scale * factor, rect.width / 2, rect.height / 2)
+  }
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const matches = new Set(
+    normalizedQuery
+      ? layout.nodes
+          .filter((item) =>
+            `${item.node.title} ${item.node.content.whenToUse}`
+              .toLowerCase()
+              .includes(normalizedQuery),
+          )
+          .map((item) => item.node.id)
+      : [],
+  )
+
+  if (!methods.length) {
+    return (
+      <section className="graph-empty">
+        <span className="graph-empty-mark">+</span>
+        <h2>还没有方法论</h2>
+        <p>整理第一条方法后，它会出现在这里。</p>
+        <button type="button" className="button button-primary" onClick={onCreate}>
+          开始整理
+        </button>
+      </section>
+    )
+  }
+
+  return (
+    <section className="method-graph">
+      <div className="graph-toolbar">
+        <div>
+          <h2>方法论树</h2>
+          <span>{methods.length} 条方法</span>
+        </div>
+        <label>
+          <Search size={15} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索节点"
+          />
+        </label>
+      </div>
+
+      <div
+        ref={containerRef}
+        className="graph-viewport"
+        onPointerDown={(event) => {
+          if ((event.target as HTMLElement).closest('button,input')) return
+          event.currentTarget.setPointerCapture(event.pointerId)
+          drag.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            originX: transform.x,
+            originY: transform.y,
+          }
+        }}
+        onPointerMove={(event) => {
+          if (!drag.current || drag.current.pointerId !== event.pointerId) return
+          setTransform((current) => ({
+            ...current,
+            x: drag.current!.originX + event.clientX - drag.current!.startX,
+            y: drag.current!.originY + event.clientY - drag.current!.startY,
+          }))
+        }}
+        onPointerUp={(event) => {
+          if (drag.current?.pointerId === event.pointerId) drag.current = null
+        }}
+        onPointerCancel={() => {
+          drag.current = null
+        }}
+        onWheel={(event) => {
+          event.preventDefault()
+          const rect = event.currentTarget.getBoundingClientRect()
+          const factor = Math.exp(-event.deltaY * 0.0012)
+          zoomAt(
+            transform.scale * factor,
+            event.clientX - rect.left,
+            event.clientY - rect.top,
+          )
+        }}
+      >
+        <div
+          className="graph-world"
+          style={{
+            width: layout.width,
+            height: layout.height,
+            transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
+          }}
+        >
+          <svg
+            className="graph-edges"
+            width={layout.width}
+            height={layout.height}
+            aria-hidden="true"
+          >
+            {layout.edges.map(({ from, to }) => {
+              const x1 = from.x + NODE_WIDTH
+              const y1 = from.y + NODE_HEIGHT / 2
+              const x2 = to.x
+              const y2 = to.y + NODE_HEIGHT / 2
+              const bend = Math.max(36, (x2 - x1) * 0.52)
+              return (
+                <path
+                  key={`${from.node.id}-${to.node.id}`}
+                  d={`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`}
+                />
+              )
+            })}
+          </svg>
+
+          {layout.nodes.map((item) => {
+            const { node } = item
+            const matched = matches.has(node.id)
+            const dimmed = Boolean(normalizedQuery) && !matched
+            const requiredCount = node.content.checks.filter(
+              (check) => check.required,
+            ).length
+            const isCollapsed = collapsed.has(node.id)
+            return (
+              <div
+                key={node.id}
+                className={cn(
+                  'graph-node',
+                  selectedId === node.id && 'is-selected',
+                  matched && 'is-match',
+                  dimmed && 'is-dimmed',
+                )}
+                style={{ left: item.x, top: item.y }}
+                onDoubleClick={() => onOpen(node.id)}
+              >
+                <button
+                  type="button"
+                  className="graph-node-main"
+                  onClick={() => onOpen(node.id)}
+                >
+                  <span className="node-dot" />
+                  <span>
+                    <strong>{node.title}</strong>
+                    <small>
+                      {item.childCount
+                        ? `${item.childCount} 个子项`
+                        : requiredCount
+                          ? `${requiredCount} 项必查`
+                          : node.content.steps.length
+                            ? `${node.content.steps.length} 个步骤`
+                            : '方法'}
+                    </small>
+                  </span>
+                </button>
+                {item.childCount > 0 && (
+                  <button
+                    type="button"
+                    className="graph-node-toggle"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setCollapsed((current) => {
+                        const next = new Set(current)
+                        if (next.has(node.id)) next.delete(node.id)
+                        else next.add(node.id)
+                        return next
+                      })
+                    }}
+                    aria-label={isCollapsed ? '展开子方法' : '收起子方法'}
+                  >
+                    {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+
+        <div className="graph-controls" aria-label="树图缩放">
+          <button type="button" onClick={() => zoomCenter(1.18)} aria-label="放大">
+            <Plus size={16} />
+          </button>
+          <span>{Math.round(transform.scale * 100)}%</span>
+          <button type="button" onClick={() => zoomCenter(0.84)} aria-label="缩小">
+            <Minus size={16} />
+          </button>
+          <button type="button" onClick={fit} aria-label="适应画布">
+            <LocateFixed size={16} />
+          </button>
+        </div>
+      </div>
+    </section>
+  )
+}

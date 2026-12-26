@@ -27,6 +27,8 @@ export class Store {
   constructor(dataDir) {
     mkdirSync(dataDir, { recursive: true })
     this.dataDir = dataDir
+    this.filesDir = path.join(dataDir, 'files')
+    mkdirSync(this.filesDir, { recursive: true })
     this.dbPath = path.join(dataDir, 'methodology.db')
     this.db = new DatabaseSync(this.dbPath)
     this.db.exec(`
@@ -88,6 +90,7 @@ export class Store {
         target_node_id TEXT,
         before_json TEXT,
         after_json TEXT NOT NULL,
+        review_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'pending',
         temp_key TEXT,
         depends_on_json TEXT NOT NULL DEFAULT '[]',
@@ -125,7 +128,27 @@ export class Store {
 
       CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_events_category ON events(category, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mime TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        page_count INTEGER NOT NULL DEFAULT 0,
+        ocr_text TEXT NOT NULL DEFAULT '',
+        pages_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
     `)
+    const proposalColumns = this.all("PRAGMA table_info('proposals')").map(
+      (row) => row.name,
+    )
+    if (!proposalColumns.includes('review_json')) {
+      this.db.exec(
+        "ALTER TABLE proposals ADD COLUMN review_json TEXT NOT NULL DEFAULT '{}'",
+      )
+    }
   }
 
   close() {
@@ -370,6 +393,7 @@ export class Store {
       dependsOn: parseIdList(row.depends_on_json),
       resultNodeId: row.result_node_id,
       replacesProposalId: row.replaces_proposal_id,
+      review: safeJsonParse(row.review_json, null),
       revision: row.revision,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -388,9 +412,9 @@ export class Store {
     this.run(
       `INSERT INTO proposals (
         id, conversation_id, action, title, rationale, target_node_id,
-        before_json, after_json, status, temp_key, depends_on_json,
+        before_json, after_json, review_json, status, temp_key, depends_on_json,
         replaces_proposal_id, revision, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '[]', ?, 1, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '[]', ?, 1, ?, ?)`,
       id,
       conversationId,
       proposal.action,
@@ -399,6 +423,7 @@ export class Store {
       proposal.targetNodeId ?? null,
       proposal.before == null ? null : json(proposal.before),
       json(proposal.after),
+      json(proposal.review || {}),
       proposal.tempKey ?? null,
       replacesProposalId,
       timestamp,
@@ -878,6 +903,41 @@ export class Store {
       snapshot: safeJsonParse(row.snapshot_json, {}),
       createdAt: row.created_at,
     }))
+  }
+
+  createAttachment({ id, name, size, mime, filePath, pageCount, ocrText, pages }) {
+    const timestamp = now()
+    this.run(
+      `INSERT INTO attachments
+       (id, name, size, mime, file_path, page_count, ocr_text, pages_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      name,
+      size,
+      mime,
+      filePath,
+      pageCount,
+      ocrText,
+      json(pages),
+      timestamp,
+    )
+    return this.getAttachment(id)
+  }
+
+  getAttachment(id) {
+    const row = this.get('SELECT * FROM attachments WHERE id = ?', id)
+    if (!row) return null
+    return {
+      id: row.id,
+      name: row.name,
+      size: row.size,
+      mime: row.mime,
+      filePath: row.file_path,
+      pageCount: row.page_count,
+      ocrText: row.ocr_text,
+      pages: safeJsonParse(row.pages_json, []),
+      importedAt: row.created_at,
+    }
   }
 
   stats() {

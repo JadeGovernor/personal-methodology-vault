@@ -8,6 +8,7 @@ import {
   ClipboardList,
   CornerDownLeft,
   FileEdit,
+  FileText,
   History,
   Lightbulb,
   ListPlus,
@@ -15,16 +16,20 @@ import {
   MapPin,
   MessageSquarePlus,
   PanelRightClose,
+  Paperclip,
   PenLine,
   Plus,
   Send,
   ShieldCheck,
   Split,
   User,
+  X,
 } from 'lucide-react'
 import { api, ApiError } from '../api'
 import type {
   Conversation,
+  Attachment,
+  AnalysisResult,
   Message,
   MethodNode,
   Proposal,
@@ -38,6 +43,7 @@ import {
   proposalDestinationLabel,
 } from '../utils'
 import { ProposalDrawer } from '../components/ProposalDrawer'
+import { importPdfFile, openAttachment } from '../files'
 
 type Props = {
   methods: MethodNode[]
@@ -69,6 +75,67 @@ const starterPrompts = [
   },
 ]
 
+function BatchAnalysis({ analysis }: { analysis: AnalysisResult }) {
+  const structure = analysis.structure || []
+  const corrections = analysis.corrections || []
+  const supplements = analysis.supplements || []
+  const uncertainties = analysis.uncertainties || []
+  if (!analysis.understood && !structure.length && !corrections.length && !supplements.length) {
+    return null
+  }
+  return (
+    <div className="batch-analysis">
+      {analysis.understood && (
+        <div>
+          <strong>我理解到的核心</strong>
+          <p>{analysis.understood}</p>
+        </div>
+      )}
+      {structure.length > 0 && (
+        <div>
+          <strong>整理出的结构</strong>
+          <ol>
+            {structure.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {corrections.length > 0 && (
+        <div>
+          <strong>纠正</strong>
+          {corrections.map((item, index) => (
+            <p key={index}>
+              {item.original ? `${item.original} → ` : ''}
+              {item.correction}
+              {item.reason ? `。${item.reason}` : ''}
+            </p>
+          ))}
+        </div>
+      )}
+      {supplements.length > 0 && (
+        <div>
+          <strong>AI 补全</strong>
+          {supplements.map((item, index) => (
+            <p key={index}>
+              {item.point}
+              {item.reason ? `。${item.reason}` : ''}
+            </p>
+          ))}
+        </div>
+      )}
+      {uncertainties.length > 0 && (
+        <div>
+          <strong>仍需确认</strong>
+          {uncertainties.map((item, index) => (
+            <p key={index}>{item}</p>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -81,8 +148,11 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
   const [error, setError] = useState('')
   const [busyDirectId, setBusyDirectId] = useState<string | null>(null)
   const [approvalOpen, setApprovalOpen] = useState(true)
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [importingPdf, setImportingPdf] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const loadConversation = async (id: string) => {
     const result = await api<{ messages: Message[] }>(`/api/conversations/${id}`)
@@ -185,14 +255,38 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
     setMessages([])
     setDraft('')
     setError('')
+    setAttachments([])
     localStorage.removeItem('method-vault-create-conv')
     requestAnimationFrame(() => composerRef.current?.focus())
   }
 
+  const handlePdfFiles = async (files: FileList | File[]) => {
+    const selected = Array.from(files)
+    for (const file of selected) {
+      setImportingPdf(file.name)
+      setError('')
+      try {
+        const attachment = await importPdfFile(file)
+        setAttachments((current) => {
+          if (current.some((item) => item.id === attachment.id)) return current
+          return [...current, attachment]
+        })
+      } catch (requestError) {
+        setError(
+          requestError instanceof Error
+            ? `${file.name}：${requestError.message}`
+            : `${file.name} 导入失败`,
+        )
+      } finally {
+        setImportingPdf('')
+      }
+    }
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
   const send = async () => {
     const content = draft.trim()
-    if (!content || sending) return
-    setDraft('')
+    if ((!content && attachments.length === 0) || sending || importingPdf) return
     setSending(true)
     setError('')
     try {
@@ -208,15 +302,14 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
       }
       await api(`/api/conversations/${conversationId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({
+          content,
+          attachmentIds: attachments.map((item) => item.id),
+        }),
       })
-      const freshPending = await refreshAll(conversationId)
-      const related = freshPending.find((item) => item.conversationId === conversationId)
-      if (related) {
-        onNotify(`已生成 ${freshPending.filter((item) => item.conversationId === conversationId).length} 条待审批提案`)
-      } else {
-        onNotify('AI 需要你再补充一点信息', 'info')
-      }
+      setDraft('')
+      setAttachments([])
+      await refreshAll(conversationId)
       onDataChanged()
     } catch (requestError) {
       setDraft(content)
@@ -369,22 +462,6 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
           </div>
         </header>
 
-        <div className="chat-mode-strip">
-          <span className="thinking-pattern">
-            <span />
-            <span />
-            <span />
-          </span>
-          <p>
-            {currentConversation
-              ? currentConversation.title
-              : '想到了什么就直接说，不必先整理格式。整理助手会参考当前正式树提出归属建议。'}
-          </p>
-          <span className="approval-reminder">
-            <ShieldCheck size={14} /> 写入前必须由你批准
-          </span>
-        </div>
-
         <div className="chat-scroll" ref={scrollRef}>
           {loadingPage ? (
             <div className="chat-loading">
@@ -392,39 +469,10 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
             </div>
           ) : messages.length === 0 ? (
             <div className="chat-welcome">
-              <div className="welcome-mark">
-                <MessageSquarePlus size={27} />
-              </div>
-              <span className="eyebrow">从一个想法开始</span>
-              <h2>你怎么想，就怎么说</h2>
+              <h2>整理方法</h2>
               <p>
-                可以只说出一个大概，和整理助手多聊几轮；也可以直接粘贴一份草稿或混杂的旧笔记。
-                在右侧批准之前，任何内容都不会进入正式树。
+                粘贴一段内容，或导入 PDF。我会先理清结构、补齐遗漏，再交给你审核。
               </p>
-              <div className="starter-list">
-                {starterPrompts.map((item) => {
-                  const Icon = item.icon
-                  return (
-                    <button
-                      type="button"
-                      key={item.label}
-                      onClick={() => {
-                        setDraft(item.text)
-                        composerRef.current?.focus()
-                      }}
-                    >
-                      <span>
-                        <Icon size={17} />
-                      </span>
-                      <span>
-                        <strong>{item.label}</strong>
-                        <small>{item.text}</small>
-                      </span>
-                      <ArrowRight size={15} />
-                    </button>
-                  )
-                })}
-              </div>
             </div>
           ) : (
             <div className="chat-messages">
@@ -442,14 +490,39 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
                       <time>{formatDateTime(message.createdAt)}</time>
                     </div>
                     <p>{message.content}</p>
+                    {message.role === 'user' &&
+                      (message.metadata.attachments || []).map((attachment) => (
+                        <button
+                          type="button"
+                          className="message-attachment"
+                          key={attachment.id}
+                          onClick={() => void openAttachment(attachment)}
+                        >
+                          <FileText size={15} />
+                          <span>
+                            <strong>{attachment.name}</strong>
+                            <small>{attachment.pageCount} 页 · PDF</small>
+                          </span>
+                        </button>
+                      ))}
+                    {message.role === 'assistant' && message.metadata.analysis && (
+                      <BatchAnalysis analysis={message.metadata.analysis} />
+                    )}
                     {message.role === 'assistant' &&
                       (message.metadata.proposalIds?.length || 0) > 0 && (
                         <div className="bubble-proposal-note">
                           <CornerDownLeft size={14} />
-                          已在右侧生成{' '}
-                          {message.metadata.proposalIds?.length} 条待审批提案
+                          生成 {message.metadata.proposalIds?.length} 项，等待审核
                         </div>
                       )}
+                    {message.role === 'assistant' && message.metadata.model && (
+                      <div className="response-model">
+                        {message.metadata.model}
+                        {typeof message.metadata.latencyMs === 'number' &&
+                          message.metadata.latencyMs > 0 &&
+                          ` · ${(message.metadata.latencyMs / 1000).toFixed(1)} 秒`}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -464,7 +537,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
                       <i />
                       <i />
                     </span>
-                    <p>正在理解你的想法，并查看这些内容应该放进当前树的哪里…</p>
+                    <p>正在读取内容、梳理结构并查漏补全…</p>
                   </div>
                 </div>
               )}
@@ -479,6 +552,45 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
             </div>
           )}
           <div className="chat-composer">
+            {(attachments.length > 0 || importingPdf) && (
+              <div className="composer-attachments">
+                {attachments.map((attachment) => (
+                  <div className="attachment-chip" key={attachment.id}>
+                    <button
+                      type="button"
+                      className="attachment-open"
+                      onClick={() => void openAttachment(attachment)}
+                    >
+                      <FileText size={15} />
+                      <span>
+                        <strong>{attachment.name}</strong>
+                        <small>{attachment.pageCount} 页</small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachments((current) =>
+                          current.filter((item) => item.id !== attachment.id),
+                        )
+                      }
+                      aria-label={`移除 ${attachment.name}`}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+                {importingPdf && (
+                  <div className="attachment-chip is-loading">
+                    <LoaderCircle size={15} className="spin" />
+                    <span>
+                      <strong>{importingPdf}</strong>
+                      <small>正在识别页面与表格…</small>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
             <textarea
               ref={composerRef}
               rows={3}
@@ -490,17 +602,37 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
                   send()
                 }
               }}
-              placeholder="说说你平时怎么做、最容易漏什么；或者直接粘贴旧笔记…"
+              placeholder="粘贴一段内容，整理结构、补齐遗漏后交给你审核…"
               aria-label="和整理助手对话"
               data-testid="create-input"
             />
             <div className="chat-composer-bottom">
-              <span>{draft.length > 0 ? `${draft.length} 字` : '⌘ / Ctrl + Enter 发送'}</span>
+              <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  hidden
+                  onChange={(event) =>
+                    event.target.files && void handlePdfFiles(event.target.files)
+                  }
+                />
+                <button
+                  type="button"
+                  className="attach-button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={Boolean(importingPdf) || sending}
+                  data-testid="pdf-import"
+                >
+                  <Paperclip size={16} /> 导入 PDF
+                </button>
+                <span>{draft.length > 0 ? `${draft.length} 字` : '⌘ / Ctrl + Enter'}</span>
+              </div>
               <button
                 type="button"
                 className="button button-primary"
                 onClick={send}
-                disabled={!draft.trim() || sending}
+                disabled={(!draft.trim() && attachments.length === 0) || sending || Boolean(importingPdf)}
                 data-testid="create-send"
               >
                 {sending ? (
@@ -519,7 +651,6 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
       <aside className="approval-panel panel">
         <header className="approval-header">
           <div>
-            <span className="eyebrow">不会自动生效</span>
             <h2>
               待审批 <span>{pending.length}</span>
             </h2>
@@ -535,11 +666,6 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
             </button>
           </div>
         </header>
-        <div className="approval-helper">
-          <p>
-            每一条都可以单独打开、修改或退回。正式树只接受你点过“批准并写入”的内容。
-          </p>
-        </div>
 
         <div className="approval-scroll">
           {pending.length === 0 ? (
@@ -595,7 +721,30 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
                             : `位置：${pathLabel(proposal.targetPath)}`}
                       </span>
                     </div>
-                    <p className="proposal-reason">{proposal.rationale}</p>
+                    {proposal.review?.understood && (
+                      <div className="proposal-understanding">
+                        <span>我理解的核心意思</span>
+                        <p>{proposal.review.understood}</p>
+                      </div>
+                    )}
+                    {(proposal.review?.corrections?.length ||
+                      proposal.review?.supplements?.length) && (
+                      <div className="proposal-ai-additions">
+                        {proposal.review.corrections
+                          ?.slice(0, 3)
+                          .map((item, index) => (
+                            <span key={`c-${index}`}>纠正：{item}</span>
+                          ))}
+                        {proposal.review.supplements
+                          ?.slice(0, 4)
+                          .map((item, index) => (
+                            <span key={`s-${index}`}>补全：{item}</span>
+                          ))}
+                      </div>
+                    )}
+                    {!proposal.review?.understood && (
+                      <p className="proposal-reason">{proposal.rationale}</p>
+                    )}
                     <div className="proposal-summary">
                       <span>
                         <CheckCircle2 size={14} />
@@ -621,7 +770,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
                         onClick={() => setDrawerProposal(proposal)}
                         data-testid="open-proposal"
                       >
-                        打开、修改或退回
+                        查看详情
                       </button>
                       <button
                         type="button"

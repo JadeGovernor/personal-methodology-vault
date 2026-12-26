@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { FileSearch, Search } from 'lucide-react'
+import { FileSearch, Network, Search, StickyNote, X } from 'lucide-react'
 import type { MethodNode } from '../types'
-import { MethodTree } from '../components/MethodTree'
+import { MethodGraph } from '../components/MethodGraph'
 import { MethodDetail } from '../components/MethodDetail'
 import { QueryPanel } from '../components/QueryPanel'
 
@@ -14,6 +14,7 @@ type Props = {
 }
 
 type QueryMode = 'ask' | 'check'
+type ViewMode = 'graph' | 'document'
 
 export function KnowledgePage({
   methods,
@@ -23,6 +24,7 @@ export function KnowledgePage({
   onConversationChanged,
 }: Props) {
   const [queryMode, setQueryMode] = useState<QueryMode | null>(null)
+  const [viewMode, setViewMode] = useState<ViewMode>(selectedId ? 'document' : 'graph')
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -36,20 +38,52 @@ export function KnowledgePage({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [queryMode])
 
+  const openMethod = (id: string) => {
+    onSelect(id)
+    setViewMode('document')
+    setQueryMode(null)
+  }
+
   return (
-    <main className="knowledge-layout">
-      <MethodTree
-        methods={methods}
-        selectedId={selectedId}
-        onSelect={(id) => onSelect(id)}
-        onCreate={onCreateMethod}
-      />
-      <MethodDetail
-        methods={methods}
-        selectedId={selectedId}
-        onSelect={(id) => onSelect(id)}
-        onCreate={onCreateMethod}
-      />
+    <main className={`knowledge-layout is-${viewMode}`}>
+      <div className="view-switch" role="tablist" aria-label="知识视图">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'graph'}
+          className={viewMode === 'graph' ? 'is-active' : ''}
+          onClick={() => setViewMode('graph')}
+          data-testid="view-graph"
+        >
+          <Network size={15} /> 树图
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'document'}
+          className={viewMode === 'document' ? 'is-active' : ''}
+          onClick={() => setViewMode('document')}
+          data-testid="view-document"
+        >
+          <StickyNote size={15} /> 文档
+        </button>
+      </div>
+
+      {viewMode === 'graph' ? (
+        <MethodGraph
+          methods={methods}
+          selectedId={selectedId}
+          onOpen={openMethod}
+          onCreate={onCreateMethod}
+        />
+      ) : (
+        <MethodDetail
+          methods={methods}
+          selectedId={selectedId}
+          onSelect={onSelect}
+          onCreate={onCreateMethod}
+        />
+      )}
 
       <div className="knowledge-command" role="group" aria-label="方法助手">
         <button
@@ -90,10 +124,7 @@ export function KnowledgePage({
             <QueryPanel
               initialMode={queryMode}
               onClose={() => setQueryMode(null)}
-              onFocusNode={(id) => {
-                onSelect(id)
-                setQueryMode(null)
-              }}
+              onFocusNode={openMethod}
               onCreateMethod={() => {
                 setQueryMode(null)
                 onCreateMethod()

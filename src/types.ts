@@ -74,6 +74,32 @@ export type Proposal = {
   targetPath?: PathItem[]
   destinationPath?: PathItem[]
   dependencies?: ProposalDependency[]
+  review?: {
+    understood?: string
+    corrections?: string[]
+    supplements?: string[]
+    uncertainties?: string[]
+  }
+}
+
+export type AnalysisResult = {
+  understood?: string
+  structure?: string[]
+  corrections?: Array<{ original?: string; correction?: string; reason?: string }>
+  supplements?: Array<{ point?: string; reason?: string; kind?: string }>
+  uncertainties?: string[]
+}
+
+export type Attachment = {
+  id: string
+  name: string
+  size: number
+  mime: string
+  pageCount: number
+  importedAt: string
+  ocrText?: string
+  pages?: Array<{ index: number; text: string; finishReason?: string }>
+  downloadUrl?: string
 }
 
 export type MessageMetadata = {
@@ -88,6 +114,13 @@ export type MessageMetadata = {
   extraSuggestions?: string[]
   proposalIds?: string[]
   modelMode?: string
+  provider?: string
+  model?: string
+  latencyMs?: number
+  thinking?: boolean
+  finishReason?: string | null
+  analysis?: AnalysisResult | null
+  attachments?: Attachment[]
   [key: string]: unknown
 }
 
@@ -163,7 +196,7 @@ export type ApprovalLog = {
 }
 
 export type AiConfig = {
-  mode: 'deepseek' | 'demo'
+  mode: 'deepseek' | 'demo' | 'unconfigured'
   preference?: 'auto' | 'demo' | 'deepseek'
   configured: boolean
   label: string

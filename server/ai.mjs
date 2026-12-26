@@ -5,12 +5,17 @@ import { asString, json, safeJsonParse, slugTitle } from './utils.mjs'
 export function aiConfig(env = process.env) {
   const configured = Boolean(env.DEEPSEEK_API_KEY)
   const requested = String(env.METHOD_AI_MODE || 'auto').toLowerCase()
-  const demo = requested === 'demo' || (requested !== 'deepseek' && !configured)
+  const demo = requested === 'demo'
+  const unconfigured = !demo && !configured
   return {
-    mode: demo ? 'demo' : 'deepseek',
+    mode: demo ? 'demo' : unconfigured ? 'unconfigured' : 'deepseek',
     configured,
-    label: demo ? '演示模式 · 本地规则' : 'DeepSeek 已配置',
-    model: env.DEEPSEEK_MODEL || 'deepseek-chat',
+    label: demo
+      ? '演示规则 · 非模型'
+      : unconfigured
+        ? 'DeepSeek 尚未配置'
+        : 'DeepSeek Flash',
+    model: env.DEEPSEEK_MODEL || 'deepseek-flash',
     baseUrl: (env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, ''),
     apiKey: configured ? env.DEEPSEEK_API_KEY : '',
   }
@@ -30,8 +35,13 @@ function extractJson(content) {
   }
 }
 
-async function callModel(config, messages, { jsonMode = true, maxTokens = 4000 } = {}) {
+async function callModelOnce(
+  config,
+  messages,
+  { jsonMode = true, maxTokens = 24000, thinking = true, timeoutMs = 150000 } = {},
+) {
   if (!config.apiKey) throw new Error('尚未配置 DeepSeek API 凭证')
+  const startedAt = Date.now()
   let response
   try {
     response = await fetch(`${config.baseUrl}/chat/completions`, {
@@ -43,11 +53,13 @@ async function callModel(config, messages, { jsonMode = true, maxTokens = 4000 }
       body: JSON.stringify({
         model: config.model,
         messages,
-        temperature: 0.2,
+        ...(thinking
+          ? { thinking: { type: 'enabled' }, reasoning_effort: 'high' }
+          : { thinking: { type: 'disabled' }, temperature: 0 }),
         max_tokens: maxTokens,
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       }),
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
     if (error?.name === 'TimeoutError') throw new Error('DeepSeek 请求超时，请稍后重试')
@@ -70,9 +82,50 @@ async function callModel(config, messages, { jsonMode = true, maxTokens = 4000 }
     throw new Error(statusMessage)
   }
   const data = await response.json()
-  const content = data?.choices?.[0]?.message?.content
-  if (!content) throw new Error('DeepSeek 没有返回内容')
-  return jsonMode ? extractJson(content) : content
+  const message = data?.choices?.[0]?.message
+  const choice = data?.choices?.[0]
+  const content = message?.content
+  const meta = {
+    provider: 'deepseek',
+    model: data?.model || config.model,
+    latencyMs: Date.now() - startedAt,
+    thinking,
+    finishReason: choice?.finish_reason || null,
+    usage: data?.usage || null,
+  }
+  if (!content || !String(content).trim()) {
+    const reason =
+      meta.finishReason === 'length'
+        ? '模型输出额度已用尽，最终正文为空'
+        : '模型只返回了推理过程，没有返回最终正文'
+    throw new Error(`${reason}。已完成 ${(meta.latencyMs / 1000).toFixed(1)} 秒`)
+  }
+  try {
+    return { value: jsonMode ? extractJson(content) : content, meta }
+  } catch {
+    throw new Error(`模型返回的格式无法识别。已完成 ${(meta.latencyMs / 1000).toFixed(1)} 秒`)
+  }
+}
+
+async function callModel(config, messages, options = {}) {
+  try {
+    return await callModelOnce(config, messages, options)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (
+      options.jsonMode !== false &&
+      (message.includes('格式无法识别') || message.includes('最终正文为空'))
+    ) {
+      const retried = await callModelOnce(config, messages, {
+        ...options,
+        thinking: false,
+        maxTokens: Math.min(Number(options.maxTokens || 16000), 16000),
+      })
+      retried.meta.repaired = true
+      return retried
+    }
+    throw error
+  }
 }
 
 export async function probeModel(env = process.env) {
@@ -81,15 +134,82 @@ export async function probeModel(env = process.env) {
     return { mode: 'demo', message: '当前强制使用演示模式，没有调用外部模型。' }
   }
   if (!config.apiKey) throw new Error('尚未配置 DEEPSEEK_API_KEY')
-  await callModel(
+  const result = await callModel(
     config,
     [
       { role: 'system', content: '你是连接检查助手。只回复 OK，不要输出其他内容。' },
       { role: 'user', content: '连接检查' },
     ],
-    { jsonMode: false, maxTokens: 8 },
+    { jsonMode: false, maxTokens: 32, thinking: false, timeoutMs: 30000 },
   )
-  return { mode: 'deepseek', model: config.model, message: 'DeepSeek 鉴权与生成均正常。' }
+  return {
+    mode: 'deepseek',
+    model: result.meta.model,
+    latencyMs: result.meta.latencyMs,
+    message: `DeepSeek 鉴权与生成正常（${(result.meta.latencyMs / 1000).toFixed(1)} 秒）。`,
+  }
+}
+
+function cleanOcrText(value) {
+  return String(value || '')
+    .replace(/<｜ref｜>/gu, '')
+    .replace(/<｜\/ref｜>/gu, '')
+    .replace(/<｜box｜>\[\[.*?\]\]<｜\/box｜>/gu, '')
+    .replace(/<｜box｜>.*?<｜\/box｜>/gu, '')
+    .trim()
+}
+
+async function recognizePdf(config, buffer, filename) {
+  if (!config.apiKey) throw new Error('请先配置 DeepSeek API 密钥')
+  const startedAt = Date.now()
+  const form = new FormData()
+  form.set('purpose', 'rich_layout_recognition')
+  form.set(
+    'file',
+    new Blob([buffer], { type: 'application/pdf' }),
+    filename || 'document.pdf',
+  )
+  let response
+  try {
+    response = await fetch(`${config.baseUrl}/v1/tools/ocr`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(200000),
+    })
+  } catch (error) {
+    if (error?.name === 'TimeoutError') throw new Error('PDF 识别超时，请稍后重试')
+    throw new Error('暂时无法连接 DeepSeek PDF 识别服务')
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    const detail = asString(body?.error?.message)
+    if (response.status === 413) throw new Error('PDF 超过 100MB 限制')
+    if (response.status === 402) throw new Error('DeepSeek 账户余额不足，无法识别 PDF')
+    throw new Error(
+      `PDF 识别失败（${response.status}）${detail ? `：${detail.slice(0, 120)}` : ''}`,
+    )
+  }
+  const text = (await response.text()).trim()
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error('PDF 识别结果格式异常，请重试')
+  }
+  const pages = (Array.isArray(data.pages) ? data.pages : []).map((page) => ({
+    index: Number(page.index || 0),
+    text: cleanOcrText(page.text),
+    finishReason: page.finish_reason || null,
+  }))
+  return {
+    pages,
+    pageCount: Number(data.page_count || pages.length),
+    ocrText: pages
+      .map((page) => `[第 ${page.index + 1} 页]\n${page.text}`)
+      .join('\n\n'),
+    latencyMs: Date.now() - startedAt,
+  }
 }
 
 function compactContent(content) {
@@ -133,7 +253,7 @@ function treeContext(methods, relevantIds = []) {
 function recentConversation(messages, limit = 18) {
   return messages.slice(-limit).map((message) => ({
     role: message.role === 'assistant' ? 'assistant' : 'user',
-    content: message.content,
+    content: message.metadata?.modelContent || message.content,
   }))
 }
 
@@ -151,6 +271,8 @@ function creationSystemPrompt(context) {
 8. 如果要在新建分支下再建方法，先给分支提案一个 tempKey（如 branch-1），再在子提案 parentId 写 "@proposal:branch-1"。
 9. update 时，after.content 里返回的数组是替换后的完整数组，不是只返回新增的一条。请基于 relevantDetails 保留原有内容。
 10. 信息明显不足时先问 1-3 个最影响结构的问题，并返回空 proposals。粘贴的笔记或补充足够具体时直接给提案。
+11. 不要机械复述原文。必须先提炼逻辑结构，再主动检查错误、遗漏、冲突和边界，并补齐能明显提高质量的内容。
+12. 原文整理和 AI 补全必须区分：corrections 记录纠正，supplements 记录新增内容并说明原因，uncertainties 只保留真正影响写入的疑问。
 
 当前正式树的目录（只有 status=active 的已批准内容）：
 ${JSON.stringify(context)}
@@ -159,11 +281,24 @@ ${JSON.stringify(context)}
 {
   "reply": "给用户的简短中文回复，说明你的判断或接下来要问什么",
   "ready": true,
+  "analysis": {
+    "understood": "用一两句说明你真正理解到的核心意思",
+    "structure": ["整理后的主题、逻辑链或方法结构"],
+    "corrections": [{"original":"原文中的错误或问题","correction":"应怎样纠正","reason":"原因"}],
+    "supplements": [{"point":"主动补充的内容","reason":"为什么值得补","kind":"supplement"}],
+    "uncertainties": ["仍需确认但不阻断本次写入的问题"]
+  },
   "proposals": [
     {
       "action": "create|update|move|delete|merge",
       "title": "简短动作名",
       "rationale": "为什么这样归位、具体补什么",
+      "review": {
+        "understood": "针对这条方法，你理解到的核心意思",
+        "corrections": ["这条方法采纳的纠错，没有则为空数组"],
+        "supplements": ["这条方法采纳的补全，没有则为空数组"],
+        "uncertainties": ["仍需确认的问题"]
+      },
       "targetNodeId": "update/move/delete/merge 时必填，必须来自 catalog",
       "parentId": "create/move 时填 catalog 中的 id、@proposal:tempKey 或 null",
       "tempKey": "仅 create 新父节点时填写",
@@ -189,6 +324,7 @@ function normalizeModelProposalOutput(result) {
     reply: asString(result?.reply) || '我看过你的内容了，还没有形成可以写入的方法草案。',
     ready: Boolean(result?.ready),
     proposals: Array.isArray(result?.proposals) ? result.proposals : [],
+    analysis: result?.analysis && typeof result.analysis === 'object' ? result.analysis : null,
   }
 }
 
@@ -204,9 +340,9 @@ async function realGenerateCreation(config, store, conversation, messages) {
       { role: 'system', content: creationSystemPrompt(treeContext(methods, relevant)) },
       ...recentConversation(messages),
     ],
-    { maxTokens: 6000 },
+    { maxTokens: 24000, thinking: true },
   )
-  return normalizeModelProposalOutput(response)
+  return { ...normalizeModelProposalOutput(response.value), meta: response.meta }
 }
 
 async function realReviseProposal(config, store, conversation, proposal, feedback) {
@@ -229,14 +365,14 @@ async function realReviseProposal(config, store, conversation, proposal, feedbac
 我的意见：${feedback}`,
       },
     ],
-    { maxTokens: 6000 },
+    { maxTokens: 24000, thinking: true },
   )
-  const normalized = normalizeModelProposalOutput(response)
+  const normalized = normalizeModelProposalOutput(response.value)
   if (!normalized.proposals.length) {
     normalized.reply =
       normalized.reply || '要按这个意见修改，我还需要一点信息。请再补充一下你希望最终怎么表述。'
   }
-  return normalized
+  return { ...normalized, meta: response.meta }
 }
 
 function sourceBundle(nodes) {
@@ -285,19 +421,29 @@ ${JSON.stringify(sourceBundle(nodes))}
         ? [{ role: 'user', content: `上一轮问题：${previousQuestion}\n本轮问题：${question}` }]
         : [{ role: 'user', content: question }]),
     ],
-    { maxTokens: 2600 },
+    { maxTokens: 12000, thinking: true },
   )
+  const modelResponse = response.value
   const validIds = new Set(nodes.map((node) => node.id))
-  const usedIds = Array.isArray(response.usedSourceIds)
-    ? response.usedSourceIds.filter((id) => validIds.has(id))
+  const usedIds = Array.isArray(modelResponse.usedSourceIds)
+    ? modelResponse.usedSourceIds.filter((id) => validIds.has(id))
     : []
-  const found = response.found !== false && usedIds.length > 0
-  if (!found) return { found: false, answer: asString(response.answer), usedIds: [], nodes: [] }
+  const found = modelResponse.found !== false && usedIds.length > 0
+  if (!found) {
+    return {
+      found: false,
+      answer: asString(modelResponse.answer),
+      usedIds: [],
+      nodes: [],
+      meta: response.meta,
+    }
+  }
   return {
     found: true,
-    answer: asString(response.answer),
+    answer: asString(modelResponse.answer),
     usedIds,
     nodes: nodes.filter((node) => usedIds.includes(node.id)),
+    meta: response.meta,
   }
 }
 
@@ -349,11 +495,12 @@ ${draft}
       },
       { role: 'user', content: draft },
     ],
-    { maxTokens: 5000 },
+    { maxTokens: 18000, thinking: true },
   )
+  const modelResponse = response.value
   const validIds = new Set(nodes.map((node) => node.id))
-  const validUsed = Array.isArray(response.usedSourceIds)
-    ? response.usedSourceIds.filter((id) => validIds.has(id))
+  const validUsed = Array.isArray(modelResponse.usedSourceIds)
+    ? modelResponse.usedSourceIds.filter((id) => validIds.has(id))
     : []
   const filterItems = (items) =>
     (Array.isArray(items) ? items : [])
@@ -367,16 +514,17 @@ ${draft}
         question: asString(item.question),
       }))
   return {
-    found: response.found !== false && validUsed.length > 0,
-    answer: asString(response.answer),
+    found: modelResponse.found !== false && validUsed.length > 0,
+    answer: asString(modelResponse.answer),
     usedIds: validUsed,
     nodes: nodes.filter((node) => validUsed.includes(node.id)),
-    covered: filterItems(response.covered),
-    missing: filterItems(response.missing),
-    unclear: filterItems(response.unclear),
-    extraSuggestions: Array.isArray(response.extraSuggestions)
-      ? response.extraSuggestions.map(asString).filter(Boolean)
+    covered: filterItems(modelResponse.covered),
+    missing: filterItems(modelResponse.missing),
+    unclear: filterItems(modelResponse.unclear),
+    extraSuggestions: Array.isArray(modelResponse.extraSuggestions)
+      ? modelResponse.extraSuggestions.map(asString).filter(Boolean)
       : [],
+    meta: response.meta,
   }
 }
 
@@ -812,11 +960,22 @@ export function createAiService({ store, env = process.env }) {
       baseUrl: config.baseUrl,
     },
 
+    async recognizePdf(buffer, filename) {
+      return recognizePdf(config, buffer, filename)
+    },
+
     async generateCreation(conversation, messages) {
       const result =
         config.mode === 'deepseek'
           ? await realGenerateCreation(config, store, conversation, messages)
-          : demoCreationResult(store, conversation, messages)
+          : config.mode === 'demo'
+            ? {
+                ...demoCreationResult(store, conversation, messages),
+                meta: { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false },
+              }
+            : (() => {
+                throw new Error('请先在设置中配置 DeepSeek API 密钥；演示规则只能在明确选择演示模式时使用')
+              })()
       const prepared = prepareProposalBatch(store, result.proposals)
       const proposals = prepared.length
         ? store.createProposalBatch(conversation.id, prepared)
@@ -824,7 +983,12 @@ export function createAiService({ store, env = process.env }) {
       const assistant = store.addMessage(conversation.id, {
         role: 'assistant',
         content: result.reply,
-        metadata: { kind: 'creation', proposalIds: proposals.map((item) => item.id) },
+        metadata: {
+          kind: 'creation',
+          proposalIds: proposals.map((item) => item.id),
+          analysis: result.analysis || null,
+          ...(result.meta || {}),
+        },
       })
       return { assistant, proposals }
     },
@@ -833,7 +997,14 @@ export function createAiService({ store, env = process.env }) {
       const result =
         config.mode === 'deepseek'
           ? await realReviseProposal(config, store, conversation, proposal, feedback)
-          : demoRevisionResult(store, proposal, feedback)
+          : config.mode === 'demo'
+            ? {
+              ...demoRevisionResult(store, proposal, feedback),
+              meta: { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false },
+              }
+            : (() => {
+                throw new Error('请先配置 DeepSeek API 密钥')
+              })()
       const prepared = prepareProposalBatch(store, result.proposals)
       const proposals = prepared.length
         ? store.createProposalBatch(conversation.id, prepared, {
@@ -847,6 +1018,8 @@ export function createAiService({ store, env = process.env }) {
           kind: 'creation',
           revisionOf: proposal.id,
           proposalIds: proposals.map((item) => item.id),
+          analysis: result.analysis || null,
+          ...(result.meta || {}),
         },
       })
       return { assistant, proposals }
@@ -863,12 +1036,16 @@ export function createAiService({ store, env = process.env }) {
               '我查了当前已批准的最新版方法论，还没有找到能够回答这个问题的记录。你可以把这次想到的方法交给 AI 整理，也可以换一个更具体的问法。',
             usedIds: [],
             nodes: [],
+            meta: { provider: 'deepseek', model: config.model, latencyMs: 0, thinking: true },
           }
         }
-      } else {
+      } else if (config.mode === 'demo') {
         const methods = store.getAllNodes()
         const ranked = searchApproved(methods, question, { limit: 4, threshold: 6 })
         result = demoAnswer(question, ranked)
+        result.meta = { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false }
+      } else {
+        throw new Error('请先配置 DeepSeek API 密钥')
       }
       const sources = result.nodes.map((node, index) =>
         sourceReference(node, index < result.usedIds.length ? 1 : null),
@@ -884,6 +1061,7 @@ export function createAiService({ store, env = process.env }) {
           mustChecks,
           usedSourceIds: result.usedIds,
           modelMode: config.mode,
+          ...(result.meta || {}),
         },
       })
       return { assistant, sources, mustChecks, found: result.found }
@@ -906,10 +1084,13 @@ export function createAiService({ store, env = process.env }) {
             extraSuggestions: [],
           }
         }
-      } else {
+      } else if (config.mode === 'demo') {
         const methods = store.getAllNodes()
         const ranked = searchApproved(methods, draft, { limit: 4, threshold: 2.4 })
         result = demoCheck(draft, ranked)
+        result.meta = { provider: 'demo', model: '演示规则（非模型）', latencyMs: 0, thinking: false }
+      } else {
+        throw new Error('请先配置 DeepSeek API 密钥')
       }
       const sources = result.nodes.map((node) => sourceReference(node, 1))
       const assistant = store.addMessage(conversation.id, {
@@ -925,6 +1106,7 @@ export function createAiService({ store, env = process.env }) {
           unclear: result.unclear,
           extraSuggestions: result.extraSuggestions,
           modelMode: config.mode,
+          ...(result.meta || {}),
         },
       })
       return {
