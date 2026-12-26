@@ -552,7 +552,10 @@ try {
   await freshPage.locator('.graph-controls button').first().click()
   const zoomAfter = await freshPage.locator('.graph-controls span').innerText()
   check(zoomBefore !== zoomAfter, '树状图缩放按钮应改变缩放比例')
-  await freshPage.locator('.graph-node-main', { hasText: '上线复盘' }).click()
+  await freshPage
+    .locator('.graph-node', { hasText: '上线复盘' })
+    .locator('.graph-node-main')
+    .click()
   await freshPage.locator('.method-detail').waitFor()
   check(
     (await freshPage.getByTestId('view-document').getAttribute('aria-selected')) === 'true',

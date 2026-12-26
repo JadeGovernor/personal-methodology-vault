@@ -4,6 +4,7 @@ import {
   ChevronRight,
   LocateFixed,
   Minus,
+  Network,
   Plus,
   Search,
 } from 'lucide-react'
@@ -22,15 +23,17 @@ type PositionedNode = {
   depth: number
   x: number
   y: number
+  radius: number
+  incomingLength: number
   childCount: number
 }
 
 type Transform = { x: number; y: number; scale: number }
 
-const NODE_WIDTH = 204
-const NODE_HEIGHT = 58
-const X_GAP = 78
-const Y_GAP = 22
+const RADII = [38, 21, 14, 10]
+const ROOT_EDGE_LENGTHS = [148, 208, 278]
+const BRANCH_EDGE_LENGTHS = [124, 156, 188]
+const Y_GAP = 42
 
 export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -58,14 +61,30 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
     const edges: Array<{ from: PositionedNode; to: PositionedNode }> = []
     let row = 0
 
-    const visit = (node: MethodNode, depth: number): PositionedNode => {
+    const radiusFor = (depth: number) => RADII[Math.min(depth, RADII.length - 1)]
+    const visit = (
+      node: MethodNode,
+      depth: number,
+      x: number,
+      incomingLength: number,
+    ): PositionedNode => {
       const children = collapsed.has(node.id) ? [] : byParent.get(node.id) || []
       let y: number
       if (!children.length) {
-        y = 60 + row * (NODE_HEIGHT + Y_GAP)
+        y = 64 + row * (94 + Y_GAP)
         row += 1
       } else {
-        const childPositions = children.map((child) => visit(child, depth + 1))
+        const childPositions = children.map((child, childIndex) => {
+          const lengths = depth === 0 ? ROOT_EDGE_LENGTHS : BRANCH_EDGE_LENGTHS
+          const edgeLength = lengths[childIndex % lengths.length]
+          const childRadius = radiusFor(depth + 1)
+          return visit(
+            child,
+            depth + 1,
+            x + radiusFor(depth) + edgeLength + childRadius,
+            edgeLength,
+          )
+        })
         y =
           (childPositions[0].y +
             childPositions[childPositions.length - 1].y) /
@@ -74,9 +93,11 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
       const positioned: PositionedNode = {
         node,
         depth,
-        x: 60 + depth * (NODE_WIDTH + X_GAP),
+        x,
         y,
+        radius: radiusFor(depth),
         childCount: byParent.get(node.id)?.length || 0,
+        incomingLength,
       }
       nodes.push(positioned)
       for (const child of nodes.filter(
@@ -87,11 +108,11 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
       return positioned
     }
 
-    for (const root of byParent.get(null) || []) visit(root, 0)
+    for (const root of byParent.get(null) || []) visit(root, 0, 64, 0)
     const width =
-      Math.max(...nodes.map((item) => item.x + NODE_WIDTH), NODE_WIDTH) + 60
+      Math.max(...nodes.map((item) => item.x + item.radius), 64) + 80
     const height =
-      Math.max(...nodes.map((item) => item.y + NODE_HEIGHT), NODE_HEIGHT) + 60
+      Math.max(...nodes.map((item) => item.y + item.radius + 42), 64) + 50
     return { nodes, edges, width, height }
   }, [methods, collapsed])
 
@@ -243,19 +264,15 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
             height={layout.height}
             aria-hidden="true"
           >
-            {layout.edges.map(({ from, to }) => {
-              const x1 = from.x + NODE_WIDTH
-              const y1 = from.y + NODE_HEIGHT / 2
-              const x2 = to.x
-              const y2 = to.y + NODE_HEIGHT / 2
-              const bend = Math.max(36, (x2 - x1) * 0.52)
-              return (
-                <path
-                  key={`${from.node.id}-${to.node.id}`}
-                  d={`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`}
-                />
-              )
-            })}
+            {layout.edges.map(({ from, to }) => (
+              <line
+                key={`${from.node.id}-${to.node.id}`}
+                x1={from.x + from.radius}
+                y1={from.y}
+                x2={to.x - to.radius}
+                y2={to.y}
+              />
+            ))}
           </svg>
 
           {layout.nodes.map((item) => {
@@ -271,11 +288,17 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
                 key={node.id}
                 className={cn(
                   'graph-node',
+                  `depth-${Math.min(item.depth, 3)}`,
                   selectedId === node.id && 'is-selected',
                   matched && 'is-match',
                   dimmed && 'is-dimmed',
                 )}
-                style={{ left: item.x, top: item.y }}
+                style={{
+                  left: item.x - item.radius,
+                  top: item.y - item.radius,
+                  width: item.radius * 2,
+                  height: item.radius * 2,
+                }}
                 onDoubleClick={() => onOpen(node.id)}
               >
                 <button
@@ -283,20 +306,24 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
                   className="graph-node-main"
                   onClick={() => onOpen(node.id)}
                 >
-                  <span className="node-dot" />
-                  <span>
-                    <strong>{node.title}</strong>
-                    <small>
-                      {item.childCount
-                        ? `${item.childCount} 个子项`
-                        : requiredCount
-                          ? `${requiredCount} 项必查`
-                          : node.content.steps.length
-                            ? `${node.content.steps.length} 个步骤`
-                            : '方法'}
-                    </small>
-                  </span>
+                  {item.depth === 0 ? (
+                    <Network size={24} strokeWidth={1.8} />
+                  ) : (
+                    <span className="node-core" />
+                  )}
                 </button>
+                <span className="graph-node-label">
+                  <strong>{node.title}</strong>
+                  <small>
+                    {item.childCount
+                      ? `${item.childCount} 个子项`
+                      : requiredCount
+                        ? `${requiredCount} 项必查`
+                        : node.content.steps.length
+                          ? `${node.content.steps.length} 个步骤`
+                          : '方法'}
+                  </small>
+                </span>
                 {item.childCount > 0 && (
                   <button
                     type="button"

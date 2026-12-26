@@ -430,3 +430,162 @@ body {
     min-height: 0;
   }
 }
+
+/* Tree as dots and straight branches, not rectangular cards. */
+.graph-edges line {
+  stroke: #83aa94;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.graph-node {
+  display: block;
+  padding: 0;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #eefaf3 0%, #d8f0e2 100%);
+  box-shadow:
+    0 1px 2px rgba(22, 75, 48, 0.1),
+    0 7px 18px rgba(34, 112, 74, 0.14);
+  transform: none;
+}
+
+.graph-node:hover {
+  border-color: rgba(29, 126, 80, 0.62);
+  box-shadow:
+    0 1px 2px rgba(22, 75, 48, 0.1),
+    0 9px 22px rgba(34, 112, 74, 0.2);
+  transform: translateY(-2px);
+}
+
+.graph-node.depth-0 {
+  border: 0;
+  color: white;
+  background: linear-gradient(145deg, #3eaa73 0%, #218357 58%, #176a43 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 10px 26px rgba(24, 105, 67, 0.24);
+}
+
+.graph-node.depth-1 {
+  border-color: rgba(35, 137, 86, 0.44);
+  background: linear-gradient(145deg, #f3fff8 0%, #dff4e8 100%);
+}
+
+.graph-node.depth-2,
+.graph-node.depth-3 {
+  border-color: rgba(39, 139, 92, 0.34);
+  background: linear-gradient(145deg, #e8f7ee 0%, #ccebd9 100%);
+}
+
+.graph-node.is-selected {
+  border-color: #248759;
+  background: linear-gradient(145deg, #55ba84 0%, #248759 100%);
+  box-shadow:
+    0 0 0 5px rgba(39, 139, 92, 0.14),
+    0 10px 24px rgba(24, 105, 67, 0.24);
+}
+
+.graph-node.is-match {
+  border-color: #248759;
+  box-shadow:
+    0 0 0 5px rgba(39, 139, 92, 0.13),
+    0 8px 20px rgba(24, 105, 67, 0.18);
+}
+
+.graph-node-main {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: inherit;
+  background: transparent;
+}
+
+.node-core {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #4fb77c, #238859);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+
+.depth-2 .node-core {
+  width: 7px;
+  height: 7px;
+}
+
+.depth-3 .node-core {
+  width: 5px;
+  height: 5px;
+}
+
+.graph-node.is-selected .node-core {
+  background: white;
+}
+
+.graph-node-label {
+  position: absolute;
+  top: calc(100% + 9px);
+  left: 50%;
+  display: flex;
+  width: 176px;
+  flex-direction: column;
+  gap: 2px;
+  color: inherit;
+  text-align: center;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.graph-node-label strong {
+  overflow: hidden;
+  color: #213a2c;
+  font-size: 12px;
+  font-weight: 640;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-node-label small {
+  color: #789084;
+  font-size: 8.5px;
+}
+
+.graph-node.depth-0 .graph-node-label {
+  top: calc(100% + 12px);
+  width: 190px;
+}
+
+.graph-node.depth-0 .graph-node-label strong {
+  font-size: 14px;
+}
+
+.graph-node-toggle {
+  position: absolute;
+  z-index: 3;
+  top: -4px;
+  right: -7px;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid rgba(39, 139, 92, 0.2);
+  border-radius: 50%;
+  color: #287f56;
+  background: #f8fffb;
+  box-shadow: 0 2px 6px rgba(31, 94, 63, 0.12);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.graph-node:hover .graph-node-toggle,
+.graph-node:focus-within .graph-node-toggle,
+.graph-node.is-selected .graph-node-toggle {
+  opacity: 1;
+}
