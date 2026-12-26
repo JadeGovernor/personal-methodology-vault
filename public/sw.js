@@ -1,4 +1,4 @@
-const CACHE = 'method-vault-shell-v4'
+const CACHE = 'method-vault-shell-v5'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -10,8 +10,8 @@ self.addEventListener('install', (event) => {
           './index.html',
           './favicon.svg',
           './manifest.webmanifest',
-          './icons/icon-192.png',
-          './icons/icon-512.png',
+          './icons/app-icon-192.png',
+          './icons/app-icon-512.png',
         ]),
       )
       .then(() => self.skipWaiting()),
