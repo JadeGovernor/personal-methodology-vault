@@ -1,0 +1,432 @@
+/* Green tree-first macOS workspace. This file is the final visual layer. */
+:root {
+  --bg: #edf3ee;
+  --paper: #fbfdfb;
+  --paper-solid: #ffffff;
+  --paper-tint: #f2f7f3;
+  --ink: #17241d;
+  --ink-soft: #33463b;
+  --muted: #6f8277;
+  --faint: #91a197;
+  --line: rgba(48, 91, 67, 0.18);
+  --line-soft: rgba(48, 91, 67, 0.11);
+  --blue: #278b5c;
+  --blue-deep: #1f7650;
+  --blue-soft: #eaf5ee;
+  --teal: #278b5c;
+  --teal-soft: #edf6f0;
+  --green: #24865a;
+  --green-soft: #eaf5ef;
+}
+
+body {
+  background:
+    radial-gradient(circle at 8% 4%, rgba(170, 214, 187, 0.36), transparent 30rem),
+    radial-gradient(circle at 94% 8%, rgba(212, 231, 201, 0.45), transparent 28rem),
+    linear-gradient(145deg, #edf3ee 0%, #f5f8f4 48%, #eaf1ec 100%);
+}
+
+.app-shell {
+  display: grid;
+  min-height: 100vh;
+  grid-template-columns: 212px minmax(0, 1fr);
+}
+
+.app-header {
+  position: sticky;
+  z-index: 60;
+  top: 0;
+  display: flex;
+  width: 212px;
+  height: 100vh;
+  min-height: 620px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 18px 12px 14px;
+  border: 0;
+  border-right: 1px solid rgba(43, 82, 59, 0.12);
+  background:
+    linear-gradient(180deg, rgba(247, 250, 247, 0.94), rgba(231, 240, 233, 0.9));
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.6);
+  backdrop-filter: saturate(170%) blur(26px);
+}
+
+.brand {
+  width: 100%;
+  gap: 10px;
+  padding: 5px 7px 20px;
+}
+
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 11px;
+  color: #fff;
+  background: linear-gradient(145deg, #3aa46d 0%, #1f7d51 65%, #176a43 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 8px 18px rgba(31, 125, 81, 0.2);
+}
+
+.brand-copy strong {
+  font-size: 15px;
+  font-weight: 670;
+  letter-spacing: -0.02em;
+}
+
+.main-nav {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 0 0;
+  border-top: 1px solid rgba(48, 91, 67, 0.1);
+  background: transparent;
+}
+
+.nav-item {
+  min-height: 40px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 10px;
+  color: #65796d;
+  font-size: 12px;
+  font-weight: 520;
+  background: transparent;
+}
+
+.nav-item:hover {
+  color: #203d2d;
+  background: rgba(55, 128, 87, 0.07);
+}
+
+.nav-item.is-active {
+  color: #185d3e;
+  background: linear-gradient(180deg, rgba(223, 243, 231, 0.96), rgba(207, 234, 218, 0.88));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 1px 2px rgba(31, 99, 66, 0.08);
+}
+
+.nav-item.is-active::after {
+  display: none;
+}
+
+.nav-item.is-active svg {
+  color: #248759;
+}
+
+.nav-count {
+  margin-left: auto;
+  color: #fff;
+  background: linear-gradient(180deg, #37a36c, #248759);
+}
+
+.header-actions {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid rgba(48, 91, 67, 0.1);
+}
+
+.model-chip {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  color: #64776c;
+  background: transparent;
+  font-size: 10px;
+}
+
+.model-chip:hover {
+  color: #244d38;
+  background: rgba(47, 125, 82, 0.07);
+}
+
+.model-chip svg {
+  margin-left: auto;
+}
+
+.model-dot {
+  background: #2a9b66;
+}
+
+.install-chip {
+  width: 100%;
+  justify-content: center;
+  color: #fff;
+  background: linear-gradient(180deg, #36a36c, #258958);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 5px 12px rgba(35, 121, 79, 0.16);
+}
+
+.app-body {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 18px 20px 22px;
+}
+
+.knowledge-layout,
+.create-layout {
+  height: calc(100vh - 40px);
+  min-height: 640px;
+  border-color: rgba(41, 86, 61, 0.13);
+  background:
+    radial-gradient(circle at 18% 0%, rgba(225, 243, 232, 0.62), transparent 28rem),
+    linear-gradient(180deg, #ffffff 0%, #f9fcfa 100%);
+  box-shadow:
+    0 1px 2px rgba(26, 62, 43, 0.04),
+    0 18px 46px rgba(43, 86, 62, 0.08);
+}
+
+.panel {
+  border-color: rgba(41, 86, 61, 0.12);
+  background: linear-gradient(180deg, #ffffff 0%, #fbfdfb 100%);
+}
+
+.button-primary,
+.button-approve {
+  background: linear-gradient(180deg, #34a16a 0%, #258657 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 15px rgba(37, 134, 87, 0.2);
+}
+
+.button-primary:hover:not(:disabled),
+.button-approve:hover:not(:disabled) {
+  background: linear-gradient(180deg, #3aaa71 0%, #278f5c 100%);
+}
+
+.view-switch {
+  border-color: rgba(40, 91, 63, 0.13);
+  background: rgba(234, 243, 237, 0.82);
+}
+
+.view-switch button.is-active {
+  color: #1e6f4a;
+  background: linear-gradient(180deg, #ffffff, #f2f9f5);
+}
+
+.graph-toolbar > div:first-child h2 {
+  color: #223b2e;
+}
+
+.graph-toolbar label {
+  border-color: rgba(40, 91, 63, 0.13);
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.graph-viewport {
+  background-color: rgba(249, 252, 250, 0.42);
+  background-image:
+    radial-gradient(circle at 50% 45%, rgba(77, 164, 111, 0.07), transparent 24rem),
+    radial-gradient(rgba(43, 91, 64, 0.12) 0.7px, transparent 0.7px);
+  background-size: auto, 22px 22px;
+}
+
+.graph-edges path {
+  stroke: #91b6a2;
+  stroke-width: 1.8;
+}
+
+.graph-node {
+  border-color: rgba(49, 116, 78, 0.2);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(242, 249, 245, 0.96));
+  box-shadow:
+    0 1px 2px rgba(26, 74, 49, 0.06),
+    0 9px 24px rgba(45, 111, 76, 0.09);
+}
+
+.graph-node:hover {
+  border-color: rgba(37, 139, 87, 0.42);
+  box-shadow:
+    0 1px 2px rgba(24, 101, 62, 0.08),
+    0 12px 28px rgba(37, 139, 87, 0.14);
+}
+
+.graph-node.is-selected {
+  border-color: rgba(36, 138, 86, 0.58);
+  background: linear-gradient(180deg, #f8fffb 0%, #e4f5eb 100%);
+}
+
+.node-dot {
+  background: linear-gradient(145deg, #6fd19a 0%, #278b5c 100%);
+  box-shadow: 0 0 0 4px rgba(39, 139, 92, 0.11);
+}
+
+.graph-node-main strong {
+  color: #20372a;
+}
+
+.graph-node-main small {
+  color: #789083;
+}
+
+.graph-node-toggle {
+  color: #527160;
+  background: rgba(56, 128, 87, 0.08);
+}
+
+.graph-node-toggle:hover {
+  color: #1f7c51;
+  background: rgba(39, 139, 92, 0.13);
+}
+
+.graph-controls,
+.knowledge-command {
+  border-color: rgba(42, 91, 65, 0.15);
+  background: rgba(250, 253, 251, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 10px 28px rgba(34, 83, 57, 0.12);
+}
+
+.command-primary svg,
+.attach-button {
+  color: #278b5c;
+}
+
+.graph-empty-mark {
+  border-color: rgba(39, 139, 92, 0.2);
+  color: #278b5c;
+  background: linear-gradient(145deg, #f9fffb, #e3f3e9);
+}
+
+.chat-orb {
+  border-color: rgba(39, 139, 92, 0.17);
+  color: #278b5c;
+  background: linear-gradient(145deg, #f8fffb, #e7f4ec);
+}
+
+.pending-trigger span {
+  background: linear-gradient(180deg, #36a36c, #278b5c);
+}
+
+.chat-composer {
+  border-color: rgba(42, 91, 65, 0.16);
+}
+
+.chat-composer:focus-within {
+  border-color: rgba(39, 139, 92, 0.5);
+  box-shadow: 0 0 0 3px rgba(39, 139, 92, 0.08);
+}
+
+.proposal-review {
+  border-color: rgba(39, 139, 92, 0.14);
+  background: linear-gradient(180deg, #f8fdfa, #edf7f1);
+}
+
+.proposal-review span,
+.proposal-ai-additions span {
+  color: #3d7759;
+}
+
+.send-button {
+  background: linear-gradient(180deg, #36a36c, #258657);
+}
+
+.query-sheet {
+  box-shadow: -26px 0 72px rgba(31, 73, 49, 0.16);
+}
+
+.query-answer,
+.source-card,
+.drawer-section + .drawer-section {
+  border-color: rgba(42, 91, 65, 0.11);
+}
+
+.approval-panel {
+  border-color: rgba(42, 91, 65, 0.12);
+  background: linear-gradient(180deg, #fbfdfb, #f3f8f5);
+}
+
+.record-hero h1,
+.record-title strong,
+.approval-log-copy > strong {
+  color: #20372a;
+}
+
+.filter-tabs button.is-active {
+  color: #1f744d;
+  box-shadow: inset 0 -2px 0 #278b5c;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    display: block;
+  }
+
+  .app-header {
+    position: sticky;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 9px 12px;
+    border-right: 0;
+    border-bottom: 1px solid rgba(42, 91, 65, 0.13);
+  }
+
+  .brand {
+    width: auto;
+    padding: 0;
+  }
+
+  .main-nav {
+    order: 3;
+    flex: 1 0 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    padding-top: 6px;
+    border-top: 1px solid rgba(42, 91, 65, 0.1);
+  }
+
+  .nav-item {
+    min-height: 34px;
+    flex: 0 0 auto;
+  }
+
+  .header-actions {
+    width: auto;
+    flex: 1;
+    flex-direction: row;
+    justify-content: flex-end;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .model-chip {
+    width: auto;
+  }
+
+  .install-chip {
+    display: none;
+  }
+
+  .app-body {
+    padding: 10px;
+  }
+
+  .knowledge-layout,
+  .create-layout {
+    height: auto;
+    min-height: 0;
+  }
+}
