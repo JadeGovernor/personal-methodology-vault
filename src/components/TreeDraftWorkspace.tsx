@@ -83,7 +83,7 @@ export function TreeDraftWorkspace({
         {draft.status === 'structure_pending' && (
           <>
             <p className="draft-panel-help">
-              虚线和虚线方块是新增部分。先确认结构；通过后才会填写具体方法论。
+              虚线和虚线圆圈是新增部分。先确认结构；通过后才会填写具体方法论。
             </p>
             <div className="draft-node-summary">
               {draft.nodes.map((node) => (
@@ -135,7 +135,7 @@ export function TreeDraftWorkspace({
         {draft.status === 'content_pending' && (
           <>
             <p className="draft-panel-help">
-              已通过 {approvedCount} / {methodNodes.length} 条。点击任一虚线方块查看内容并单独审批。
+              已通过 {approvedCount} / {methodNodes.length} 条。点击任一虚线圆圈查看内容并单独审批。
             </p>
             <div className="draft-node-summary">
               {methodNodes.map((node) => (

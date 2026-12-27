@@ -34,6 +34,22 @@ type PositionedNode = {
 type Transform = { x: number; y: number; scale: number }
 
 const RADII = [38, 21, 14, 10]
+const DRAFT_RADII = [22, 16, 12, 10]
+const ROOT_COLOR = '#1f7650'
+const BRANCH_COLORS = [
+  '#2f6b57',
+  '#3f6089',
+  '#6b568a',
+  '#27767b',
+  '#956642',
+  '#8f5367',
+  '#5d7048',
+  '#4c6179',
+  '#855b3d',
+  '#72558b',
+  '#397285',
+  '#706652',
+]
 const LAYER_GAP = 280
 const Y_GAP = 42
 
@@ -135,9 +151,22 @@ export function MethodGraph({
 
     for (const root of byParent.get(null) || []) visit(root, 0)
     const width =
-      Math.max(...nodes.map((item) => item.x + (item.draftNode ? 56 : item.radius)), 64) + 80
+      Math.max(
+        ...nodes.map((item) =>
+          item.x + (item.draftNode ? DRAFT_RADII[Math.min(item.depth, 3)] : item.radius),
+        ),
+        64,
+      ) + 80
     const height =
-      Math.max(...nodes.map((item) => item.y + (item.draftNode ? 22 : item.radius) + 42), 64) + 50
+      Math.max(
+        ...nodes.map(
+          (item) =>
+            item.y +
+            (item.draftNode ? DRAFT_RADII[Math.min(item.depth, 3)] : item.radius) +
+            42,
+        ),
+        64,
+      ) + 50
     const layers = [...new Set(nodes.map((item) => item.depth))]
       .sort((a, b) => a - b)
       .map((depth) => ({
@@ -197,6 +226,29 @@ export function MethodGraph({
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
     zoomAt(transform.scale * factor, rect.width / 2, rect.height / 2)
+  }
+
+  const nodeById = new Map(layout.nodes.map((item) => [item.node.id, item]))
+  const roots = layout.nodes.filter((item) => item.depth === 0)
+  const colorAnchorDepth = roots.length > 1 ? 0 : 1
+  const colorAnchors = layout.nodes
+    .filter((item) => item.depth === colorAnchorDepth)
+    .sort((a, b) => a.y - b.y)
+  const anchorColorIds = new Map(
+    colorAnchors.map((item, index) => [
+      item.node.id,
+      BRANCH_COLORS[index % BRANCH_COLORS.length],
+    ]),
+  )
+  const colorFor = (item: PositionedNode) => {
+    let current: PositionedNode | undefined = item
+    while (current && current.depth > colorAnchorDepth) {
+      current = current.node.parentId ? nodeById.get(current.node.parentId) : undefined
+    }
+    if (current && anchorColorIds.has(current.node.id)) {
+      return anchorColorIds.get(current.node.id)!
+    }
+    return ROOT_COLOR
   }
 
   const normalizedQuery = query.trim().toLowerCase()
@@ -319,8 +371,12 @@ export function MethodGraph({
               />
             ))}
             {layout.edges.map(({ from, to }) => {
-              const startX = from.x + (from.draftNode ? 56 : from.radius)
-              const endX = to.x - (to.draftNode ? 56 : to.radius)
+              const startX =
+                from.x +
+                (from.draftNode ? DRAFT_RADII[Math.min(from.depth, 3)] : from.radius)
+              const endX =
+                to.x -
+                (to.draftNode ? DRAFT_RADII[Math.min(to.depth, 3)] : to.radius)
               const middleX =
                 from.depth === to.depth ? to.x : from.x + (to.x - from.x) * 0.52
               return (
@@ -328,6 +384,7 @@ export function MethodGraph({
                   key={`${from.node.id}-${to.node.id}`}
                   className={cn((from.draftNode || to.draftNode) && 'is-draft-edge')}
                   d={`M ${startX} ${from.y} H ${middleX} V ${to.y} H ${endX}`}
+                  style={{ '--branch-color': colorFor(to) } as any}
                   markerEnd="url(#graph-arrow)"
                 />
               )
@@ -338,6 +395,7 @@ export function MethodGraph({
             const { node } = item
             if (item.draftNode) {
               const approved = item.draftNode.content?.status === 'approved'
+              const draftRadius = DRAFT_RADII[Math.min(item.depth, 3)]
               return (
                 <div
                   key={node.id}
@@ -347,19 +405,20 @@ export function MethodGraph({
                     approved && 'is-approved',
                   )}
                   style={{
-                    left: item.x - 56,
-                    top: item.y - 22,
-                    width: 112,
-                    height: 44,
-                  }}
+                    left: item.x - draftRadius,
+                    top: item.y - draftRadius,
+                    width: draftRadius * 2,
+                    height: draftRadius * 2,
+                    '--branch-color': colorFor(item),
+                  } as any}
                 >
                   <button
                     type="button"
                     onClick={() => onDraftOpen?.(item.draftNode!)}
                     title={item.draftNode.title}
                   >
-                    <span>{item.draftNode.title}</span>
                   </button>
+                  <span className="draft-node-label">{item.draftNode.title}</span>
                 </div>
               )
             }
@@ -384,7 +443,8 @@ export function MethodGraph({
                   top: item.y - item.radius,
                   width: item.radius * 2,
                   height: item.radius * 2,
-                }}
+                  '--branch-color': colorFor(item),
+                } as any}
                 onDoubleClick={() => onOpen(node.id)}
               >
                 <button

@@ -360,3 +360,118 @@
     max-height: 42vh;
   }
 }
+
+/* Confirmed nodes are solid branch-colored circles; pending nodes are transparent dashed circles. */
+.graph-edges > path {
+  stroke: var(--branch-color, #6c9b82);
+  stroke-width: 2;
+}
+
+.graph-edges > path.is-draft-edge {
+  stroke: var(--branch-color, #4b9d71);
+  stroke-dasharray: 6 5;
+}
+
+.graph-edges marker path {
+  fill: context-stroke;
+  stroke: none;
+}
+
+.graph-node,
+.graph-node.depth-0,
+.graph-node.depth-1,
+.graph-node.depth-2,
+.graph-node.depth-3 {
+  border: 0;
+  color: #fff;
+  background: var(--branch-color, #1f7650);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 8px 20px color-mix(in srgb, var(--branch-color, #1f7650) 28%, transparent);
+}
+
+.graph-node:hover {
+  background: var(--branch-color, #1f7650);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 10px 24px color-mix(in srgb, var(--branch-color, #1f7650) 36%, transparent);
+}
+
+.graph-node.is-selected,
+.graph-node.is-match {
+  border: 2px solid #fff;
+  background: var(--branch-color, #1f7650);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--branch-color, #1f7650) 32%, transparent),
+    0 10px 24px color-mix(in srgb, var(--branch-color, #1f7650) 34%, transparent);
+}
+
+.graph-node .node-core,
+.depth-2 .node-core,
+.depth-3 .node-core {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: none;
+}
+
+.depth-1 .node-core {
+  width: 7px;
+  height: 7px;
+}
+
+.depth-2 .node-core {
+  width: 5px;
+  height: 5px;
+}
+
+.depth-3 .node-core {
+  width: 4px;
+  height: 4px;
+}
+
+.draft-tree-node {
+  border-radius: 50%;
+}
+
+.draft-tree-node button {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 1.6px dashed var(--branch-color, #3f9568);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--branch-color, #3f9568) 8%, transparent);
+  box-shadow: none;
+}
+
+.draft-tree-node button:hover {
+  border-style: solid;
+  background: color-mix(in srgb, var(--branch-color, #3f9568) 15%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--branch-color, #3f9568) 10%, transparent);
+}
+
+.draft-tree-node.is-approved button {
+  border-style: solid;
+  background: var(--branch-color, #278b5c);
+  box-shadow: 0 7px 18px color-mix(in srgb, var(--branch-color, #278b5c) 26%, transparent);
+}
+
+.draft-node-label {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  width: 150px;
+  overflow: hidden;
+  color: #294438;
+  font-size: 11px;
+  font-weight: 620;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.draft-tree-node.is-approved .draft-node-label {
+  color: var(--branch-color, #278b5c);
+}

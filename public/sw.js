@@ -1,4 +1,4 @@
-const CACHE = 'method-vault-shell-v9'
+const CACHE = 'method-vault-shell-v10'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

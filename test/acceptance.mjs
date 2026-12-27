@@ -607,7 +607,7 @@ try {
       .locator('.draft-tree-node button')
       .first()
       .evaluate((element) => getComputedStyle(element).borderStyle)
-    check(dashed === 'dashed', '第一阶段新增树节点应显示为虚线方块')
+    check(dashed === 'dashed', '第一阶段新增树节点应显示为虚线圆圈')
     await freshPage.getByRole('button', { name: '审批通过，固定结构' }).click()
     await freshPage.getByRole('heading', { name: '逐条整理' }).waitFor({ timeout: 15000 })
     check(
@@ -618,14 +618,14 @@ try {
     await freshPage.locator('.execution-card').waitFor()
     check(
       (await freshPage.locator('.execution-steps > div').count()) >= 2,
-      '打开虚线方块后应显示按顺序执行的方法步骤',
+      '打开虚线圆圈后应显示按顺序执行的方法步骤',
     )
     await freshPage.locator('.draft-node-sheet').getByRole('button', { name: '审批通过' }).click()
     await waitFor(
       async () => (await freshPage.locator('.draft-node-summary button.is-approved').count()) === 1,
       '第一条方法逐条审批',
     )
-    results.push('批量用例通过：长文本先生成虚线树，结构单独审批；确认后逐个方块整理执行卡并逐条审批。')
+    results.push('批量用例通过：长文本先生成虚线树，结构单独审批；确认后逐个圆圈整理执行卡并逐条审批。')
   }
 
   check(browserErrors.length === 0, `浏览器出现错误：${browserErrors.join('；')}`)
