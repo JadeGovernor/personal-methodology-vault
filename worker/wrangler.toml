@@ -1,0 +1,10 @@
+name = "method-vault-sync"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "method-vault-sync-db"
+database_id = "d992d659-e9be-4e73-a66b-ee9dc4f27721"

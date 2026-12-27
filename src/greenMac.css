@@ -431,6 +431,70 @@ body {
   }
 }
 
+.sync-panel {
+  margin-top: 13px;
+  padding: 14px;
+  border: 1px solid rgba(42, 91, 65, 0.14);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f9fdfa, #f1f8f3);
+}
+
+.sync-connected {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 9px;
+  background: rgba(39, 139, 92, 0.08);
+}
+
+.sync-connected > span {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: #278b5c;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.sync-connected strong {
+  display: block;
+  color: #254f39;
+  font-size: 11px;
+}
+
+.sync-connected p,
+.sync-help {
+  margin: 2px 0 0;
+  color: #74877b;
+  font-size: 9px;
+}
+
+.sync-pair-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.sync-pair-code span,
+.sync-pair-code small {
+  color: #75877c;
+  font-size: 9px;
+}
+
+.sync-pair-code strong {
+  margin: 4px 0;
+  color: #1e714a;
+  font: 700 24px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.12em;
+}
+
 /* Tree as dots and straight branches, not rectangular cards. */
 .graph-edges line {
   stroke: #83aa94;

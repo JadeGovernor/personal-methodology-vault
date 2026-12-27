@@ -14,6 +14,7 @@ GitHub Pages 地址：
 - 界面采用「编辑式留白」方向：系统字体、单一强调色、正文单栏、问答与审批按需展开；
 - 知识页默认显示可拖拽、缩放、展开收起的树状图，可切换回文档；
 - 创建页支持粘贴长文本和导入 PDF；PDF 通过 DeepSeek OCR 保留版式、表格与页码来源，原文件保存在当前浏览器；
+- 可用一次性配对码连接 Mac 与手机，通过 Cloudflare D1 双向同步知识内容与原始 PDF；
 - 方法论、提案、对话、版本、历史和模型设置保存在当前浏览器的 IndexedDB；
 - 数据和密钥不会上传到 GitHub，也不会自动同步到另一台设备；
 - 没有配置 DeepSeek 密钥时会明确提示尚未配置；演示规则只能在设置中主动选择；
@@ -28,6 +29,22 @@ GitHub Pages 地址：
 以后直接点程序坞图标即可进入 `standalone` 窗口。
 
 部署工作流位于 `.github/workflows/deploy-pages.yml`。每次推送 `main` 都会重新执行内核测试、构建静态 PWA 并部署 GitHub Pages。
+
+### 双端同步
+
+同步服务地址：
+
+```text
+https://method-vault-sync.pages.dev
+```
+
+- 设置中的「双端同步」用于输入配对码。
+- 首台设备可使用 `npm run sync:pair-code` 生成一次性配对码。
+- 已连接设备可在设置中点击「生成手机配对码」，手机 15 分钟内输入即可恢复全部内容。
+- 知识和原始 PDF 存入 Cloudflare D1；原始 PDF 按 512KB 分块保存。
+- DeepSeek API Key 不参与同步，只在各自设备保存。
+- 本地 IndexedDB 仍是离线和即时缓存；断网修改会在恢复连接后合并上传。
+- 设备令牌只保存哈希，配对码使用后立即失效。
 
 ## 立即运行
 
@@ -178,6 +195,9 @@ src/
   styles.css        完整界面与响应式样式
 test/
   acceptance.mjs    从正常页面入口执行五组验收
+worker/
+  src/index.mjs     Cloudflare 同步服务与 D1 分块存储
+  pages/            method-vault-sync.pages.dev 的 Pages Functions
 ```
 
 ## 自动化验证

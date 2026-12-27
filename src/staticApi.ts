@@ -20,6 +20,8 @@ import { searchApproved, sourceReference } from './staticRetrieval'
 const DB_NAME = 'personal-methodology-vault'
 const DB_STORE = 'app'
 const STATE_KEY = 'state-v1'
+const SYNC_KEY = 'sync-v1'
+const DEFAULT_SYNC_ENDPOINT = 'https://method-vault-sync.pages.dev'
 
 export class StaticHttpError extends Error {
   status: number
@@ -53,6 +55,17 @@ type StaticState = {
   events: HistoryEvent[]
   attachments: Attachment[]
   model: ModelSettings
+}
+
+type SyncSettings = {
+  endpoint: string
+  deviceId: string
+  deviceToken: string
+  deviceName: string
+  lastRevision: number
+  lastSyncAt: string | null
+  dirty: boolean
+  syncedFiles: string[]
 }
 
 const EMPTY_CONTENT: MethodContent = {
@@ -90,6 +103,9 @@ function defaultState(): StaticState {
 
 let statePromise: Promise<StaticState> | null = null
 let dbPromise: Promise<IDBDatabase> | null = null
+let syncPromise: Promise<SyncSettings> | null = null
+let syncTimer: ReturnType<typeof setTimeout> | null = null
+let syncRunning: Promise<void> | null = null
 
 function openDatabase() {
   if (!dbPromise) {
@@ -163,12 +179,229 @@ async function getState() {
         },
       }
     })
+    void statePromise.then(async () => {
+      const settings = await getSyncSettings()
+      if (settings.deviceToken) scheduleSync(50)
+    })
   }
   return statePromise
 }
 
 async function persist(state: StaticState) {
   await idbPut(STATE_KEY, state)
+  void markSyncDirty()
+}
+
+function defaultSyncSettings(): SyncSettings {
+  return {
+    endpoint: DEFAULT_SYNC_ENDPOINT,
+    deviceId: '',
+    deviceToken: '',
+    deviceName: '',
+    lastRevision: 0,
+    lastSyncAt: null,
+    dirty: false,
+    syncedFiles: [],
+  }
+}
+
+async function getSyncSettings() {
+  if (!syncPromise) {
+    syncPromise = idbGet<SyncSettings>(SYNC_KEY).then((saved) => ({
+      ...defaultSyncSettings(),
+      ...(saved || {}),
+    }))
+  }
+  return syncPromise
+}
+
+async function saveSyncSettings(settings: SyncSettings) {
+  syncPromise = Promise.resolve(settings)
+  await idbPut(SYNC_KEY, settings)
+}
+
+async function markSyncDirty() {
+  const settings = await getSyncSettings()
+  if (!settings.deviceToken) return
+  settings.dirty = true
+  await saveSyncSettings(settings)
+  scheduleSync()
+}
+
+function scheduleSync(delay = 900) {
+  if (syncTimer) clearTimeout(syncTimer)
+  syncTimer = setTimeout(() => {
+    syncTimer = null
+    void syncNow().then(() => window.dispatchEvent(new Event('method-vault-sync')))
+  }, delay)
+}
+
+function mergeRecords<T extends { id: string }>(
+  local: T[] = [],
+  remote: T[] = [],
+  field: keyof T,
+) {
+  const merged = new Map<string, T>()
+  for (const item of remote) merged.set(item.id, item)
+  for (const item of local) {
+    const existing = merged.get(item.id)
+    if (!existing) {
+      merged.set(item.id, item)
+      continue
+    }
+    const localValue = String(item[field] || '')
+    const remoteValue = String(existing[field] || '')
+    if (localValue >= remoteValue) merged.set(item.id, item)
+  }
+  return [...merged.values()]
+}
+
+function mergeVaultStates(local: StaticState, remote: StaticState): StaticState {
+  return {
+    schema: 2,
+    nodes: mergeRecords(local.nodes, remote.nodes, 'updatedAt'),
+    nodeVersions: mergeRecords(local.nodeVersions, remote.nodeVersions, 'createdAt'),
+    conversations: mergeRecords(local.conversations, remote.conversations, 'updatedAt'),
+    messages: mergeRecords(local.messages, remote.messages, 'createdAt'),
+    proposals: mergeRecords(local.proposals, remote.proposals, 'updatedAt'),
+    approvalLogs: mergeRecords(local.approvalLogs, remote.approvalLogs, 'createdAt'),
+    events: mergeRecords(local.events, remote.events, 'createdAt'),
+    attachments: mergeRecords(local.attachments, remote.attachments, 'importedAt'),
+    // The DeepSeek key is device-local and is never uploaded or merged.
+    model: {
+      ...remote.model,
+      ...local.model,
+      apiKey: local.model.apiKey,
+    },
+  }
+}
+
+function cloudState(state: StaticState) {
+  return {
+    ...state,
+    model: { ...state.model, apiKey: '' },
+  }
+}
+
+function replaceState(target: StaticState, source: StaticState) {
+  Object.assign(target, clone(source))
+}
+
+async function syncRequest(
+  settings: SyncSettings,
+  path: string,
+  init: RequestInit = {},
+  token = settings.deviceToken,
+) {
+  const response = await fetch(`${settings.endpoint.replace(/\/+$/, '')}${path}`, {
+    ...init,
+    headers: {
+      ...(init.body instanceof ArrayBuffer || init.body instanceof Blob
+        ? {}
+        : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...init.headers,
+    },
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const requestError = new StaticHttpError(data.error || `同步服务错误（${response.status}）`, response.status, data)
+    throw requestError
+  }
+  return data
+}
+
+async function downloadMissingFiles(
+  state: StaticState,
+  settings: SyncSettings,
+  localSync: SyncSettings,
+) {
+  const remote = await syncRequest(settings, '/v1/files')
+  const remoteIds = new Set<string>(remote.files || [])
+  for (const attachment of state.attachments) {
+    if (await idbGetFile(attachment.id)) continue
+    if (!remoteIds.has(attachment.id)) continue
+    const response = await fetch(
+      `${settings.endpoint.replace(/\/+$/, '')}/v1/files/${encodeURIComponent(attachment.id)}`,
+      { headers: { Authorization: `Bearer ${settings.deviceToken}` } },
+    )
+    if (response.ok) await idbPutFile(attachment.id, await response.blob())
+  }
+  localSync.syncedFiles = [...remoteIds]
+}
+
+async function uploadMissingFiles(state: StaticState, settings: SyncSettings) {
+  const uploaded = new Set(settings.syncedFiles)
+  for (const attachment of state.attachments) {
+    if (uploaded.has(attachment.id)) continue
+    const blob = await idbGetFile(attachment.id)
+    if (!blob) continue
+    await syncRequest(
+      settings,
+      `/v1/files/${encodeURIComponent(attachment.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': attachment.mime || 'application/pdf' },
+        body: blob,
+      },
+    )
+    uploaded.add(attachment.id)
+  }
+  settings.syncedFiles = [...uploaded]
+}
+
+async function syncNow() {
+  if (syncRunning) return syncRunning
+  syncRunning = (async () => {
+    const settings = await getSyncSettings()
+    if (!settings.deviceToken) return
+    const state = await getState()
+    let changedRemotely = false
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const pulled = await syncRequest(
+        settings,
+        `/v1/sync/pull?after=${settings.lastRevision}`,
+      )
+      if (pulled.changed && pulled.state) {
+        const merged = mergeVaultStates(state, pulled.state as StaticState)
+        replaceState(state, merged)
+        await idbPut(STATE_KEY, state)
+        changedRemotely = true
+      }
+      const revision = Number(pulled.revision || settings.lastRevision || 0)
+      if (!settings.dirty && revision === settings.lastRevision) {
+        settings.lastSyncAt = new Date().toISOString()
+        await saveSyncSettings(settings)
+        break
+      }
+      try {
+        await uploadMissingFiles(state, settings)
+        const pushed = await syncRequest(settings, '/v1/sync/push', {
+          method: 'POST',
+          body: JSON.stringify({
+            baseRevision: revision,
+            state: cloudState(state),
+          }),
+        })
+        settings.lastRevision = Number(pushed.revision)
+        settings.dirty = false
+        settings.lastSyncAt = new Date().toISOString()
+        await saveSyncSettings(settings)
+        break
+      } catch (cause) {
+        if (cause instanceof StaticHttpError && cause.status === 409) continue
+        throw cause
+      }
+    }
+    await downloadMissingFiles(state, settings, settings)
+    await saveSyncSettings(settings)
+    if (changedRemotely) await idbPut(STATE_KEY, state)
+  })()
+  try {
+    await syncRunning
+  } finally {
+    syncRunning = null
+  }
 }
 
 function asString(value: unknown) {
@@ -1977,6 +2210,82 @@ async function handleRequest<T>(
 
   if (method === 'GET' && pathname === '/api/health') {
     return healthResponse(state) as T
+  }
+  if (method === 'GET' && pathname === '/api/sync/status') {
+    const settings = await getSyncSettings()
+    return {
+      configured: Boolean(settings.deviceToken),
+      endpoint: settings.endpoint,
+      deviceName: settings.deviceName,
+      lastRevision: settings.lastRevision,
+      lastSyncAt: settings.lastSyncAt,
+      dirty: settings.dirty,
+      syncing: Boolean(syncRunning),
+    } as T
+  }
+  if (method === 'POST' && pathname === '/api/sync/pair') {
+    const endpoint = (asString(body.endpoint) || DEFAULT_SYNC_ENDPOINT).replace(/\/+$/, '')
+    const deviceName = asString(body.deviceName) || 'Mac'
+    const code = asString(body.code).toUpperCase()
+    if (!code) throw new StaticHttpError('请输入配对码')
+    try {
+      const paired = await syncRequest(
+        { ...defaultSyncSettings(), endpoint },
+        '/v1/pair',
+        {
+          method: 'POST',
+          body: JSON.stringify({ code, deviceName }),
+        },
+        '',
+      )
+      const hasLocalData =
+        state.nodes.length + state.conversations.length + state.messages.length > 0
+      const settings: SyncSettings = {
+        ...defaultSyncSettings(),
+        endpoint,
+        deviceId: paired.deviceId,
+        deviceToken: paired.deviceToken,
+        deviceName,
+        dirty: hasLocalData,
+        lastRevision: 0,
+      }
+      await saveSyncSettings(settings)
+      await syncNow()
+      return {
+        status: {
+          configured: true,
+          endpoint,
+          deviceName,
+          lastRevision: settings.lastRevision,
+          lastSyncAt: settings.lastSyncAt,
+          dirty: settings.dirty,
+        },
+      } as T
+    } catch (cause) {
+      if (cause instanceof StaticHttpError) throw cause
+      throw new StaticHttpError('无法连接同步服务，请检查网络后重试', 502)
+    }
+  }
+  if (method === 'POST' && pathname === '/api/sync/pair-code') {
+    const settings = await getSyncSettings()
+    if (!settings.deviceToken) throw new StaticHttpError('请先连接同步')
+    return (await syncRequest(settings, '/v1/pair-code', {
+      method: 'POST',
+      body: '{}',
+    })) as T
+  }
+  if (method === 'POST' && pathname === '/api/sync/now') {
+    await syncNow()
+    const settings = await getSyncSettings()
+    return {
+      lastRevision: settings.lastRevision,
+      lastSyncAt: settings.lastSyncAt,
+      dirty: settings.dirty,
+    } as T
+  }
+  if (method === 'POST' && pathname === '/api/sync/disconnect') {
+    await saveSyncSettings(defaultSyncSettings())
+    return { configured: false } as T
   }
   if (method === 'GET' && pathname === '/api/stats') {
     return healthResponse(state).stats as T

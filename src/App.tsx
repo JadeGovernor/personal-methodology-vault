@@ -64,6 +64,12 @@ export default function App() {
   }, [refreshData])
 
   useEffect(() => {
+    const onSync = () => void refreshData()
+    window.addEventListener('method-vault-sync', onSync)
+    return () => window.removeEventListener('method-vault-sync', onSync)
+  }, [refreshData])
+
+  useEffect(() => {
     const onHashChange = () => setView(viewFromHash())
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)

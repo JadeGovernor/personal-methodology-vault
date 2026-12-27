@@ -7,8 +7,10 @@ import {
   KeyRound,
   LoaderCircle,
   MonitorDown,
+  RefreshCw,
   Server,
   ShieldCheck,
+  Smartphone,
   X,
 } from 'lucide-react'
 import { api } from '../api'
@@ -32,6 +34,21 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
   const [busy, setBusy] = useState<'save' | 'test' | 'clear' | null>(null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [sync, setSync] = useState<{
+    configured: boolean
+    endpoint: string
+    deviceName: string
+    lastRevision: number
+    lastSyncAt: string | null
+    dirty: boolean
+  } | null>(null)
+  const [syncEndpoint, setSyncEndpoint] = useState('https://method-vault-sync.pages.dev')
+  const [syncCode, setSyncCode] = useState('')
+  const [deviceName, setDeviceName] = useState('Mac')
+  const [phoneCode, setPhoneCode] = useState('')
+  const [syncBusy, setSyncBusy] = useState<string | null>(null)
+  const [syncMessage, setSyncMessage] = useState('')
+  const [syncError, setSyncError] = useState('')
 
   useEffect(() => {
     if (!open) return
@@ -43,6 +60,21 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
     setMessage('')
     setError('')
   }, [open, ai?.model, ai?.baseUrl, ai?.preference])
+
+  useEffect(() => {
+    if (!open || !staticApp) return
+    setSyncMessage('')
+    setSyncError('')
+    api<{ configured: boolean; endpoint: string; deviceName: string; lastRevision: number; lastSyncAt: string | null; dirty: boolean }>(
+      '/api/sync/status',
+    )
+      .then((status) => {
+        setSync(status)
+        setSyncEndpoint(status.endpoint || 'https://method-vault-sync.pages.dev')
+        setDeviceName(status.deviceName || (/iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : 'Mac'))
+      })
+      .catch(() => undefined)
+  }, [open, staticApp])
 
   if (!open) return null
 
@@ -108,6 +140,78 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
       setError(requestError instanceof Error ? requestError.message : '清除密钥失败')
     } finally {
       setBusy(null)
+    }
+  }
+
+  const connectSync = async () => {
+    setSyncBusy('connect')
+    setSyncMessage('')
+    setSyncError('')
+    try {
+      await api('/api/sync/pair', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: syncEndpoint,
+          code: syncCode,
+          deviceName,
+        }),
+      })
+      const status = await api<typeof sync>('/api/sync/status')
+      setSync(status)
+      setSyncCode('')
+      await onRefresh()
+      setSyncMessage('同步已连接，云端与本地已完成合并。')
+    } catch (requestError) {
+      setSyncError(requestError instanceof Error ? requestError.message : '连接同步失败')
+    } finally {
+      setSyncBusy(null)
+    }
+  }
+
+  const syncNow = async () => {
+    setSyncBusy('sync')
+    setSyncMessage('')
+    setSyncError('')
+    try {
+      await api('/api/sync/now', { method: 'POST', body: '{}' })
+      setSync(await api<typeof sync>('/api/sync/status'))
+      await onRefresh()
+      setSyncMessage('同步完成。')
+    } catch (requestError) {
+      setSyncError(requestError instanceof Error ? requestError.message : '同步失败')
+    } finally {
+      setSyncBusy(null)
+    }
+  }
+
+  const createPhoneCode = async () => {
+    setSyncBusy('code')
+    setSyncError('')
+    try {
+      const result = await api<{ code: string; expiresAt: string }>('/api/sync/pair-code', {
+        method: 'POST',
+        body: '{}',
+      })
+      setPhoneCode(result.code)
+      setSyncMessage(`15 分钟内有效：${result.code}`)
+    } catch (requestError) {
+      setSyncError(requestError instanceof Error ? requestError.message : '生成配对码失败')
+    } finally {
+      setSyncBusy(null)
+    }
+  }
+
+  const disconnectSync = async () => {
+    setSyncBusy('disconnect')
+    try {
+      await api('/api/sync/disconnect', { method: 'POST', body: '{}' })
+      setSync(await api<typeof sync>('/api/sync/status'))
+      setPhoneCode('')
+      setSyncMessage('此设备已断开同步，本地数据仍保留。')
+    } catch (requestError) {
+      setSyncError(requestError instanceof Error ? requestError.message : '断开同步失败')
+    } finally {
+      setSyncBusy(null)
     }
   }
 
@@ -261,6 +365,106 @@ export function SettingsDialog({ open, health, onClose, onRefresh }: Props) {
               <code>DEEPSEEK_API_KEY</code>、<code>DEEPSEEK_MODEL</code> 和{' '}
               <code>DEEPSEEK_BASE_URL</code>，然后重启服务即可。密钥不会进入浏览器、数据库或日志。
             </p>
+          </div>
+        )}
+
+        {staticApp && (
+          <div className="sync-panel">
+            <div className="static-form-title">
+              <RefreshCw size={18} />
+              <div>
+                <strong>双端同步</strong>
+                <p>知识内容同步到 Cloudflare，DeepSeek 密钥只保留在本设备。</p>
+              </div>
+            </div>
+            {sync?.configured ? (
+              <>
+                <div className="sync-connected">
+                  <span>
+                    <Smartphone size={16} />
+                  </span>
+                  <div>
+                    <strong>{sync.deviceName || deviceName}</strong>
+                    <p>
+                      {sync.dirty ? '有本地修改等待同步' : '已同步'}
+                      {sync.lastSyncAt ? ` · ${new Date(sync.lastSyncAt).toLocaleString('zh-CN')}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="static-form-actions">
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={syncNow}
+                    disabled={Boolean(syncBusy)}
+                  >
+                    <RefreshCw size={15} /> 立即同步
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={createPhoneCode}
+                    disabled={Boolean(syncBusy)}
+                  >
+                    <Smartphone size={15} /> 生成手机配对码
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet static-clear-key"
+                    onClick={disconnectSync}
+                    disabled={Boolean(syncBusy)}
+                  >
+                    断开同步
+                  </button>
+                </div>
+                {phoneCode && (
+                  <div className="sync-pair-code">
+                    <span>在手机设置中输入</span>
+                    <strong>{phoneCode}</strong>
+                    <small>15 分钟内有效，只能使用一次</small>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="static-form-grid">
+                  <label className="form-field">
+                    <span>设备名称</span>
+                    <input value={deviceName} onChange={(event) => setDeviceName(event.target.value)} />
+                  </label>
+                  <label className="form-field">
+                    <span>配对码</span>
+                    <input
+                      value={syncCode}
+                      onChange={(event) => setSyncCode(event.target.value.toUpperCase())}
+                      placeholder="8 位配对码"
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="form-field static-span-two">
+                    <span>同步地址</span>
+                    <input value={syncEndpoint} onChange={(event) => setSyncEndpoint(event.target.value)} />
+                  </label>
+                </div>
+                <div className="static-form-actions">
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={connectSync}
+                    disabled={Boolean(syncBusy) || !syncCode.trim()}
+                  >
+                    {syncBusy === 'connect' && <LoaderCircle size={15} className="spin" />}
+                    连接同步
+                  </button>
+                </div>
+                <p className="sync-help">先在 Mac 的设置里生成手机配对码，再在手机中输入。</p>
+              </>
+            )}
+            {(syncMessage || syncError) && (
+              <div className={syncError ? 'static-form-message is-error' : 'static-form-message'}>
+                {syncError || syncMessage}
+              </div>
+            )}
           </div>
         )}
 

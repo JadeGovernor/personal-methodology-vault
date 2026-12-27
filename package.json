@@ -16,7 +16,9 @@
     "typecheck": "tsc -b --pretty false",
     "test:core": "node --test test/core.test.mjs",
     "test:acceptance": "npm run build && node test/acceptance.mjs",
-    "test:static": "npm run build:static && node test/acceptance-static.mjs"
+    "test:static": "npm run build:static && node test/acceptance-static.mjs",
+    "sync:deploy": "cd worker/pages && ../../node_modules/.bin/wrangler pages deploy public --project-name method-vault-sync --branch main --commit-dirty=true",
+    "sync:pair-code": "node scripts/create-sync-code.mjs"
   },
   "dependencies": {
     "express": "5.1.0",
@@ -32,6 +34,7 @@
     "@vitejs/plugin-react": "5.0.2",
     "playwright": "1.55.0",
     "typescript": "5.9.2",
-    "vite": "7.1.5"
+    "vite": "7.1.5",
+    "wrangler": "4.177.0"
   }
 }
