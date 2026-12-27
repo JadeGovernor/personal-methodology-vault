@@ -8,7 +8,7 @@ import {
   Plus,
   Search,
 } from 'lucide-react'
-import type { MethodNode } from '../types'
+import type { DraftTreeNode, MethodNode, TreeDraft } from '../types'
 import { cn } from '../utils'
 
 type Props = {
@@ -16,6 +16,8 @@ type Props = {
   selectedId: string | null
   onOpen: (id: string) => void
   onCreate: () => void
+  draft?: TreeDraft | null
+  onDraftOpen?: (node: DraftTreeNode) => void
 }
 
 type PositionedNode = {
@@ -26,6 +28,7 @@ type PositionedNode = {
   radius: number
   incomingLength: number
   childCount: number
+  draftNode: DraftTreeNode | null
 }
 
 type Transform = { x: number; y: number; scale: number }
@@ -35,7 +38,14 @@ const ROOT_EDGE_LENGTHS = [65, 195, 350]
 const BRANCH_EDGE_LENGTHS = [124, 156, 188]
 const Y_GAP = 42
 
-export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
+export function MethodGraph({
+  methods,
+  selectedId,
+  onOpen,
+  onCreate,
+  draft = null,
+  onDraftOpen,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
@@ -49,8 +59,37 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
   } | null>(null)
 
   const layout = useMemo(() => {
+    const hiddenFormalIds = new Set(
+      (draft?.nodes || []).map((node) => node.formalNodeId).filter(Boolean) as string[],
+    )
+    const visibleMethods = methods.filter((node) => !hiddenFormalIds.has(node.id))
+    const draftByGraphId = new Map<string, DraftTreeNode>()
+    const draftPseudoNodes: MethodNode[] = (draft?.nodes || []).map((node, index) => {
+      const graphId = `draft:${node.id}`
+      draftByGraphId.set(graphId, node)
+      return {
+        id: graphId,
+        parentId: node.parentRef ? `draft:${node.parentRef}` : node.formalParentId,
+        position: index,
+        title: node.title,
+        content: {
+          whenToUse: '',
+          coreLogic: '',
+          steps: [],
+          pitfalls: [],
+          checks: [],
+          examples: [],
+        },
+        status: 'active',
+        version: 0,
+        createdAt: draft!.createdAt,
+        updatedAt: draft!.updatedAt,
+        path: [],
+      }
+    })
+    const allMethods = [...visibleMethods, ...draftPseudoNodes]
     const byParent = new Map<string | null, MethodNode[]>()
-    for (const node of methods) {
+    for (const node of allMethods) {
       const list = byParent.get(node.parentId) || []
       list.push(node)
       byParent.set(node.parentId, list)
@@ -69,6 +108,7 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
       incomingLength: number,
     ): PositionedNode => {
       const children = collapsed.has(node.id) ? [] : byParent.get(node.id) || []
+      const isDraft = draftByGraphId.has(node.id)
       let y: number
       if (!children.length) {
         y = 64 + row * (94 + Y_GAP)
@@ -77,11 +117,12 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
         const childPositions = children.map((child, childIndex) => {
           const lengths = depth === 0 ? ROOT_EDGE_LENGTHS : BRANCH_EDGE_LENGTHS
           const edgeLength = lengths[childIndex % lengths.length]
-          const childRadius = radiusFor(depth + 1)
+          const isChildDraft = draftByGraphId.has(child.id)
+          const childHalf = isChildDraft ? 56 : radiusFor(depth + 1)
           return visit(
             child,
             depth + 1,
-            x + radiusFor(depth) + edgeLength + childRadius,
+            x + (isDraft ? 56 : radiusFor(depth)) + edgeLength + childHalf,
             edgeLength,
           )
         })
@@ -98,6 +139,7 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
         radius: radiusFor(depth),
         childCount: byParent.get(node.id)?.length || 0,
         incomingLength,
+        draftNode: draftByGraphId.get(node.id) || null,
       }
       nodes.push(positioned)
       for (const child of nodes.filter(
@@ -110,11 +152,11 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
 
     for (const root of byParent.get(null) || []) visit(root, 0, 64, 0)
     const width =
-      Math.max(...nodes.map((item) => item.x + item.radius), 64) + 80
+      Math.max(...nodes.map((item) => item.x + (item.draftNode ? 56 : item.radius)), 64) + 80
     const height =
-      Math.max(...nodes.map((item) => item.y + item.radius + 42), 64) + 50
+      Math.max(...nodes.map((item) => item.y + (item.draftNode ? 22 : item.radius) + 42), 64) + 50
     return { nodes, edges, width, height }
-  }, [methods, collapsed])
+  }, [methods, collapsed, draft])
 
   const fit = () => {
     const element = containerRef.current
@@ -181,7 +223,7 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
       : [],
   )
 
-  if (!methods.length) {
+  if (!methods.length && !draft?.nodes.length) {
     return (
       <section className="graph-empty">
         <span className="graph-empty-mark">+</span>
@@ -267,9 +309,10 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
             {layout.edges.map(({ from, to }) => (
               <line
                 key={`${from.node.id}-${to.node.id}`}
-                x1={from.x + from.radius}
+                className={cn((from.draftNode || to.draftNode) && 'is-draft-edge')}
+                x1={from.x + (from.draftNode ? 56 : from.radius)}
                 y1={from.y}
-                x2={to.x - to.radius}
+                x2={to.x - (to.draftNode ? 56 : to.radius)}
                 y2={to.y}
               />
             ))}
@@ -277,6 +320,33 @@ export function MethodGraph({ methods, selectedId, onOpen, onCreate }: Props) {
 
           {layout.nodes.map((item) => {
             const { node } = item
+            if (item.draftNode) {
+              const approved = item.draftNode.content?.status === 'approved'
+              return (
+                <div
+                  key={node.id}
+                  className={cn(
+                    'draft-tree-node',
+                    item.depth === 0 && 'is-root',
+                    approved && 'is-approved',
+                  )}
+                  style={{
+                    left: item.x - 56,
+                    top: item.y - 22,
+                    width: 112,
+                    height: 44,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onDraftOpen?.(item.draftNode!)}
+                    title={item.draftNode.title}
+                  >
+                    <span>{item.draftNode.title}</span>
+                  </button>
+                </div>
+              )
+            }
             const matched = matches.has(node.id)
             const dimmed = Boolean(normalizedQuery) && !matched
             const requiredCount = node.content.checks.filter(

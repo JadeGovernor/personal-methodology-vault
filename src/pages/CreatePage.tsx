@@ -49,6 +49,7 @@ type Props = {
   methods: MethodNode[]
   onDataChanged: () => void
   onNotify: (message: string, tone?: 'success' | 'error' | 'info') => void
+  onOpenDraft: (draftId: string) => void
 }
 
 type DraftPatch = {
@@ -136,7 +137,7 @@ function BatchAnalysis({ analysis }: { analysis: AnalysisResult }) {
   )
 }
 
-export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
+export function CreatePage({ methods, onDataChanged, onNotify, onOpenDraft }: Props) {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
@@ -300,7 +301,7 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
         setSelectedId(conversationId)
         localStorage.setItem('method-vault-create-conv', conversationId)
       }
-      await api(`/api/conversations/${conversationId}/messages`, {
+      const result = await api<{ draft?: { id: string } }>(`/api/conversations/${conversationId}/messages`, {
         method: 'POST',
         body: JSON.stringify({
           content,
@@ -311,6 +312,10 @@ export function CreatePage({ methods, onDataChanged, onNotify }: Props) {
       setAttachments([])
       await refreshAll(conversationId)
       onDataChanged()
+      if (result.draft) {
+        onOpenDraft(result.draft.id)
+        return
+      }
     } catch (requestError) {
       setDraft(content)
       setError(requestError instanceof Error ? requestError.message : '发送失败')

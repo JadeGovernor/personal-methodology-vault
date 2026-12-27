@@ -102,6 +102,40 @@ export type Attachment = {
   downloadUrl?: string
 }
 
+export type DraftMethodContent = {
+  background: string
+  objective: string
+  steps: Array<{ id: string; title: string; text: string }>
+  cases: Entry[]
+  supplements: string[]
+  status: 'pending' | 'approved'
+  feedback?: string
+}
+
+export type DraftTreeNode = {
+  id: string
+  parentRef: string | null
+  formalParentId: string | null
+  title: string
+  kind: 'branch' | 'method'
+  reason: string
+  formalNodeId?: string | null
+  content?: DraftMethodContent
+}
+
+export type TreeDraft = {
+  id: string
+  conversationId: string
+  status: 'structure_pending' | 'content_pending' | 'completed' | 'discarded'
+  nodes: DraftTreeNode[]
+  analysis: AnalysisResult | null
+  reply: string
+  sourceInput?: string
+  structureFeedback?: string
+  createdAt: string
+  updatedAt: string
+}
+
 export type MessageMetadata = {
   kind?: 'creation' | 'lookup' | 'check' | 'ask' | string
   found?: boolean

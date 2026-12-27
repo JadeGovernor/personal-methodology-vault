@@ -576,6 +576,48 @@ try {
   )
   results.push('用例 5 通过：提案同时显示原路径和目标路径；批准后地图与检索都定位到新路径，正文和必查项保持不变。')
 
+  if (staticTarget) {
+    if (await freshPage.locator('.query-sheet-layer').count()) {
+      await freshPage.locator('.query-panel .query-inline-close').click()
+    }
+    await freshPage.getByTestId('nav-create').click()
+    await freshPage.getByRole('button', { name: '新对话' }).click()
+    await freshPage.getByTestId('create-input').fill(
+      `这是一份混杂多个主题的长期旧笔记，请先整理结构，不要直接编写正文。
+心态方面：焦虑时先识别触发源，再降低生理唤醒，然后拆出最小行动；自信恢复需要复盘证据，不要只做积极暗示。
+产品方面：需求设计要先理解用户场景，再定义问题边界和目标结果；PRD 写作要写清背景目标、用户流程、范围、异常兜底和验收标准。
+每个主题下面还有不同颗粒度的细节，请不要把每条细节都变成一个节点，先判断哪些是分类，哪些是真正可以执行的方法。
+另外补充一些容易忽略的内容：恢复方法应有完成标准，需求方案应有反例和边界，PRD 应有失败时的恢复路径。
+请按照主题、问题边界和可执行颗粒度整理为一棵知识树。${'补充背景信息。'.repeat(70)}`,
+    )
+    await freshPage.getByTestId('create-send').click()
+    await freshPage.locator('.draft-workspace').waitFor({ timeout: 15000 })
+    await freshPage.locator('.draft-tree-node').first().waitFor()
+    const dashed = await freshPage
+      .locator('.draft-tree-node button')
+      .first()
+      .evaluate((element) => getComputedStyle(element).borderStyle)
+    check(dashed === 'dashed', '第一阶段新增树节点应显示为虚线方块')
+    await freshPage.getByRole('button', { name: '审批通过，固定结构' }).click()
+    await freshPage.getByRole('heading', { name: '逐条整理' }).waitFor({ timeout: 15000 })
+    check(
+      (await freshPage.getByRole('button', { name: /全部批准|批量批准/ }).count()) === 0,
+      '方法论正文应逐条审批，不提供批量批准',
+    )
+    await freshPage.locator('.draft-node-summary button').first().click()
+    await freshPage.locator('.execution-card').waitFor()
+    check(
+      (await freshPage.locator('.execution-steps > div').count()) >= 2,
+      '打开虚线方块后应显示按顺序执行的方法步骤',
+    )
+    await freshPage.locator('.draft-node-sheet').getByRole('button', { name: '审批通过' }).click()
+    await waitFor(
+      async () => (await freshPage.locator('.draft-node-summary button.is-approved').count()) === 1,
+      '第一条方法逐条审批',
+    )
+    results.push('批量用例通过：长文本先生成虚线树，结构单独审批；确认后逐个方块整理执行卡并逐条审批。')
+  }
+
   check(browserErrors.length === 0, `浏览器出现错误：${browserErrors.join('；')}`)
   console.log('\n个人方法论库 · 页面验收结果（明确标识的演示模式）\n')
   for (const line of results) console.log(`✓ ${line}`)

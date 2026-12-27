@@ -1,6 +1,9 @@
 import type {
   ApprovalLog,
+  AnalysisResult,
   Attachment,
+  DraftMethodContent,
+  DraftTreeNode,
   CheckFinding,
   Conversation,
   Entry,
@@ -14,6 +17,7 @@ import type {
   Proposal,
   ProposalAction,
   SourceReference,
+  TreeDraft,
 } from './types'
 import { searchApproved, sourceReference } from './staticRetrieval'
 
@@ -54,6 +58,7 @@ type StaticState = {
   approvalLogs: ApprovalLog[]
   events: HistoryEvent[]
   attachments: Attachment[]
+  treeDrafts: TreeDraft[]
   model: ModelSettings
 }
 
@@ -92,6 +97,7 @@ function defaultState(): StaticState {
     approvalLogs: [],
     events: [],
     attachments: [],
+    treeDrafts: [],
     model: {
       mode: 'auto',
       apiKey: '',
@@ -170,6 +176,7 @@ async function getState() {
         ...saved,
         schema: 2,
         attachments: saved.attachments || [],
+        treeDrafts: saved.treeDrafts || [],
         model: {
           ...initial.model,
           ...saved.model,
@@ -285,6 +292,7 @@ function mergeVaultStates(local: StaticState, remote: StaticState): StaticState 
     approvalLogs: mergeRecords(local.approvalLogs, remote.approvalLogs, 'createdAt'),
     events: mergeRecords(local.events, remote.events, 'createdAt'),
     attachments: mergeRecords(local.attachments, remote.attachments, 'importedAt'),
+    treeDrafts: mergeRecords(local.treeDrafts, remote.treeDrafts, 'updatedAt'),
     // The DeepSeek key is device-local and is never uploaded or merged.
     model: {
       ...remote.model,
@@ -1951,6 +1959,389 @@ covered 是明确做到的内容；missing 是具体缺少的处理；unclear �
   }
 }
 
+function normalizeTreeNodes(rawNodes: unknown, methods: MethodNode[]): DraftTreeNode[] {
+  const validFormal = new Set(methods.map((node) => node.id))
+  const source = (Array.isArray(rawNodes) ? rawNodes : []) as Array<Record<string, any>>
+  const usedIds = new Set<string>()
+  const nodes: DraftTreeNode[] = []
+  source.forEach((raw, index) => {
+    let id = asString(raw.id || raw.tempId) || `d${index + 1}`
+    if (usedIds.has(id)) id = `d${index + 1}_${usedIds.size}`
+    usedIds.add(id)
+    const title = asString(raw.title)
+    if (!title) return
+    const formalParent =
+      asString(raw.formalParentId || raw.parentId) &&
+      validFormal.has(asString(raw.formalParentId || raw.parentId))
+        ? asString(raw.formalParentId || raw.parentId)
+        : null
+    nodes.push({
+      id,
+      parentRef: asString(raw.parentRef) || null,
+      formalParentId: formalParent,
+      title: title.slice(0, 120),
+      kind: raw.kind === 'branch' ? 'branch' : 'method',
+      reason: asString(raw.reason).slice(0, 800),
+      formalNodeId: null,
+    })
+  })
+  const ids = new Set(nodes.map((node) => node.id))
+  const hasChild = new Set<string>()
+  for (const node of nodes) {
+    if (node.parentRef && ids.has(node.parentRef)) hasChild.add(node.parentRef)
+    else node.parentRef = null
+  }
+  for (const node of nodes) {
+    if (hasChild.has(node.id)) node.kind = 'branch'
+  }
+  return nodes
+}
+
+function demoStructure(input: string): { reply: string; analysis: AnalysisResult; nodes: DraftTreeNode[] } {
+  const nodes: DraftTreeNode[] = []
+  const add = (id: string, parentRef: string | null, formalParentId: string | null, title: string, kind: 'branch' | 'method') =>
+    nodes.push({ id, parentRef, formalParentId, title, kind, reason: '按原文主题和问题边界归入同一棵知识树。' })
+  if (/心态|焦虑|自信|恢复/u.test(input)) {
+    add('mind', null, null, '心态', 'branch')
+    add('recover', 'mind', null, '恢复', 'branch')
+    add('anxiety', 'recover', null, '焦虑恢复', 'method')
+    add('confidence', 'recover', null, '自信恢复', 'method')
+  }
+  if (/需求|PRD|产品/u.test(input)) {
+    add('product', null, null, '产品方法', 'branch')
+    add('requirement', 'product', null, '需求设计', 'method')
+    add('prd', 'product', null, 'PRD 撰写', 'method')
+  }
+  if (!nodes.length) {
+    add('topic', null, null, '新知识体系', 'branch')
+    add('method', 'topic', null, '第一条方法', 'method')
+  }
+  return {
+    reply: '我先按原文中的问题归属画出了结构。请检查虚线上的分支和方块位置；结构确认后再逐个整理方法论正文。',
+    analysis: {
+      understood: '这份内容包含多个主题，适合先建立知识树，再逐条整理可执行的方法。',
+      structure: nodes.filter((node) => node.kind === 'branch').map((node) => node.title),
+      corrections: [],
+      supplements: [],
+      uncertainties: [],
+    },
+    nodes,
+  }
+}
+
+async function generateStructureOutput(
+  state: StaticState,
+  input: string,
+  feedback = '',
+) {
+  const methods = activeMethods(state)
+  if (configuredAi(state).mode === 'demo') return demoStructure(input)
+  if (configuredAi(state).mode !== 'deepseek') throw new Error('请先配置 DeepSeek API 密钥')
+  const response = await callDeepSeek(
+    state,
+    [
+      {
+        role: 'system',
+        content: `你是知识结构设计师。用户会粘贴混杂多个领域和不同颗粒度的内容。你的第一步不是写正文，而是整理一张准确、克制的知识结构图。
+规则：
+1. 先按主题与问题边界划分树；分类节点 kind=branch，真正能独立执行的方法叶子 kind=method。
+2. 不要把每个 bullet 都变成节点，也不要把多个独立方法硬塞进一个大节点。
+3. 先尽量挂到现有正式树的合适父节点；只有现有树没有合适位置时才创建新根。
+4. 新节点之间用 parentRef 表示父子；连接到现有树用 formalParentId。
+5. 只输出结构、归类理由和必要分析，不在这里展开完整方法论。
+现有树目录：${JSON.stringify(methods.map((node) => ({ id: node.id, title: node.title, path: node.path.map((p) => p.title).join(' / ') })))}
+输出 JSON：
+{"reply":"简短说明","analysis":{"understood":"","structure":[],"corrections":[],"supplements":[],"uncertainties":[]},"nodes":[{"id":"d1","parentRef":"d2 或 null","formalParentId":"现有节点 id 或 null","title":"节点名","kind":"branch|method","reason":"归类理由"}]}
+${feedback ? `\n用户要求按以下意见修改结构：${feedback}` : ''}`,
+      },
+      { role: 'user', content: input },
+    ],
+    { maxTokens: 24000, thinking: true },
+  )
+  const value = response.value
+  return {
+    reply: asString(value.reply) || '结构已更新，请继续检查虚线分支。',
+    analysis: value.analysis && typeof value.analysis === 'object' ? value.analysis : null,
+    nodes: normalizeTreeNodes(value.nodes, methods),
+    meta: response.meta,
+  }
+}
+
+function normalizeDraftContent(raw: Record<string, any>, input: string): DraftMethodContent {
+  const steps = (Array.isArray(raw.steps) ? raw.steps : []).map((step: any, index: number) => {
+    const text = asString(step?.text || step)
+    return {
+      id: uid('step_'),
+      title: asString(step?.title) || `第 ${index + 1} 步`,
+      text,
+    }
+  }).filter((step: { text: string }) => step.text)
+  return {
+    background: asString(raw.background) || '当你需要处理这一类问题时。',
+    objective: asString(raw.objective) || '形成明确、可执行的处理结果。',
+    steps: steps.length
+      ? steps
+      : [
+          { id: uid('step_'), title: '明确问题', text: '说清当前问题、目标和判断标准。' },
+          { id: uid('step_'), title: '执行处理', text: '按原文中的核心办法逐步执行。' },
+          { id: uid('step_'), title: '验收结果', text: '检查结果是否达到目标。' },
+        ],
+    cases: (Array.isArray(raw.cases) ? raw.cases : []).map((item: any) => ({
+      id: uid('item_'),
+      text: asString(item?.text || item),
+    })).filter((item: { text: string }) => item.text),
+    supplements: (Array.isArray(raw.supplements) ? raw.supplements : [])
+      .map(asString)
+      .filter(Boolean)
+      .slice(0, 8),
+    status: 'pending',
+  }
+}
+
+async function generateDraftContents(state: StaticState, draft: TreeDraft, input: string) {
+  const methodNodes = draft.nodes.filter((node) => node.kind === 'method')
+  if (configuredAi(state).mode === 'demo') {
+    for (const node of methodNodes) {
+      node.content = normalizeDraftContent(
+        {
+          background: `当你正在处理“${node.title}”相关问题时使用。`,
+          objective: `得到可以继续执行的“${node.title}”结果。`,
+          steps: [
+            { title: '明确现状', text: `先说清当前与“${node.title}”有关的触发情况、目标和限制。` },
+            { title: '执行核心动作', text: `按照原文中与“${node.title}”有关的方法，逐步完成关键处理。` },
+            { title: '形成下一步', text: '把判断结果整理成下一项可执行动作，并确认结果是否符合目标。' },
+          ],
+          cases: ['完成后，能够明确下一步做什么，并判断是否已经解决或需要调整。'],
+          supplements: ['建议补充“什么情况算完成”的判断标准，避免只写动作却没有结果。'],
+        },
+        input,
+      )
+    }
+    return
+  }
+  const response = await callDeepSeek(
+    state,
+    [
+      {
+        role: 'system',
+        content: `结构已经由用户确认。现在为每个 kind=method 节点写一张可执行方法卡。
+必须遵守：
+- 只整理到对应节点，不添加无关知识。
+- 顺序必须是“什么时候用 → 目标结果 Object → 有序步骤（步骤名称/具体动作）→ Case 验收”。
+- 每一步都要能直接照着做；不要以原则、空泛口号代替动作。
+- 可以在 supplements 提合理补全，但克制，不要扩写原文；每条说明缺什么以及为什么。
+- 不创建条件分支字段。
+树结构：${JSON.stringify(draft.nodes.map((n) => ({ id: n.id, title: n.title, kind: n.kind, parentRef: n.parentRef, formalParentId: n.formalParentId })))}
+输出 JSON：{"methods":[{"nodeId":"节点 id","background":"","objective":"","steps":[{"title":"","text":""}],"cases":["Case 验收"],"supplements":["补全建议"]}]}`,
+      },
+      { role: 'user', content: input },
+    ],
+    { maxTokens: 30000, thinking: true },
+  )
+  const methods = Array.isArray(response.value.methods) ? response.value.methods : []
+  for (const node of methodNodes) {
+    const raw = methods.find((item: any) => item.nodeId === node.id) || {}
+    node.content = normalizeDraftContent(raw, input)
+  }
+}
+
+async function batchCreationMessage(
+  state: StaticState,
+  conversation: Conversation,
+  content: string,
+  extraMetadata: Record<string, unknown> = {},
+) {
+  const modelInput = String(extraMetadata.modelContent || content)
+  const userMessage = addMessage(state, conversation.id, 'user', content, {
+    kind: 'creation',
+    ...extraMetadata,
+  })
+  if (conversation.title === '新建方法') conversation.title = content.slice(0, 32)
+  await persist(state)
+  const structure = await generateStructureOutput(state, modelInput)
+  const draft: TreeDraft = {
+    id: uid('draft_'),
+    conversationId: conversation.id,
+    status: 'structure_pending',
+    nodes: structure.nodes,
+    analysis: structure.analysis || null,
+    reply: structure.reply,
+    sourceInput: modelInput,
+    createdAt: now(),
+    updatedAt: now(),
+  }
+  state.treeDrafts.unshift(draft)
+  const assistant = addMessage(state, conversation.id, 'assistant', structure.reply, {
+    kind: 'draft',
+    draftId: draft.id,
+    analysis: draft.analysis,
+    ...((structure as any).meta || {}),
+  })
+  addEvent(state, {
+    type: 'draft_structure_created',
+    category: 'creation',
+    summary: `生成知识结构草稿：${draft.nodes.length} 个节点`,
+    detail: { draftId: draft.id, question: content, analysis: draft.analysis },
+    conversationId: conversation.id,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+  return { userMessage, assistant, draft }
+}
+
+async function approveDraftStructure(state: StaticState, draft: TreeDraft) {
+  const createIds = new Set<string>()
+  for (const node of draft.nodes) {
+    if (draft.nodes.some((child) => child.parentRef === node.id)) createIds.add(node.id)
+  }
+  for (const node of draft.nodes) {
+    if (!createIds.has(node.id)) continue
+    if (node.formalNodeId) continue
+    let parentId = node.formalParentId
+    if (node.parentRef) {
+      parentId = draft.nodes.find((item) => item.id === node.parentRef)?.formalNodeId || null
+    }
+    if (parentId && !getNode(state, parentId)) parentId = null
+    const id = uid('node_')
+    const siblings = activeStoredNodes(state).filter((item) => item.parentId === parentId)
+    state.nodes.push({
+      id,
+      parentId,
+      position: siblings.length,
+      title: node.title,
+      content: normalizeContent({}),
+      status: 'active',
+      createdAt: now(),
+      updatedAt: now(),
+      version: 0,
+    })
+    node.formalNodeId = id
+    node.kind = 'branch'
+    addVersion(state, id, 'create', '批量知识结构审批通过')
+  }
+  draft.status = 'content_pending'
+  draft.updatedAt = now()
+  await generateDraftContents(state, draft, draft.sourceInput || '')
+  draft.updatedAt = now()
+  addEvent(state, {
+    type: 'draft_structure_approved',
+    category: 'approval',
+    summary: `结构审批通过：${draft.nodes.length} 个节点`,
+    detail: { draftId: draft.id },
+    conversationId: draft.conversationId,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+}
+
+async function reviseDraftStructure(state: StaticState, draft: TreeDraft, feedback: string) {
+  const result = await generateStructureOutput(
+    state,
+    draft.sourceInput || '',
+    feedback,
+  )
+  draft.nodes = result.nodes
+  draft.analysis = result.analysis || draft.analysis
+  draft.reply = result.reply
+  draft.structureFeedback = feedback
+  draft.updatedAt = now()
+  addEvent(state, {
+    type: 'draft_structure_revised',
+    category: 'creation',
+    summary: '按意见调整知识结构',
+    detail: { draftId: draft.id, feedback, reply: result.reply },
+    conversationId: draft.conversationId,
+    proposalId: null,
+    nodeId: null,
+  })
+  await persist(state)
+}
+
+async function approveDraftNode(state: StaticState, draft: TreeDraft, nodeId: string) {
+  const node = draft.nodes.find((item) => item.id === nodeId)
+  if (!node || node.kind !== 'method' || !node.content) {
+    throw new StaticHttpError('这不是需要审批正文的方法节点')
+  }
+  if (node.content.status === 'approved' && node.formalNodeId) return
+  let parentId = node.formalParentId
+  if (node.parentRef) parentId = draft.nodes.find((item) => item.id === node.parentRef)?.formalNodeId || null
+  if (parentId && !getNode(state, parentId)) parentId = null
+  const content = normalizeContent({
+    whenToUse: node.content.background,
+    coreLogic: node.content.objective,
+    steps: node.content.steps.map((step) => ({ text: `${step.title}：${step.text}` })),
+    checks: node.content.cases,
+    pitfalls: [],
+    examples: [],
+  })
+  const id = uid('node_')
+  const siblings = activeStoredNodes(state).filter((item) => item.parentId === parentId)
+  state.nodes.push({
+    id,
+    parentId,
+    position: siblings.length,
+    title: node.title,
+    content,
+    status: 'active',
+    createdAt: now(),
+    updatedAt: now(),
+    version: 0,
+  })
+  addVersion(state, id, 'create', `批量整理逐条审批：${node.content.supplements.join('；')}`)
+  node.formalNodeId = id
+  node.content.status = 'approved'
+  draft.updatedAt = now()
+  if (draft.nodes.filter((item) => item.kind === 'method').every((item) => item.content?.status === 'approved')) {
+    draft.status = 'completed'
+  }
+  addEvent(state, {
+    type: 'draft_node_approved',
+    category: 'approval',
+    summary: `审批通过方法：${node.title}`,
+    detail: { draftId: draft.id, nodeId: node.id, formalNodeId: id },
+    conversationId: draft.conversationId,
+    proposalId: null,
+    nodeId: id,
+  })
+  await persist(state)
+}
+
+async function reviseDraftNode(state: StaticState, draft: TreeDraft, nodeId: string, feedback: string) {
+  const node = draft.nodes.find((item) => item.id === nodeId)
+  if (!node?.content || node.content.status === 'approved') {
+    throw new StaticHttpError('这个节点当前不能修改')
+  }
+  if (configuredAi(state).mode === 'demo') {
+    node.content.supplements = [
+      ...node.content.supplements.filter((item) => !item.startsWith('已按修改意见')),
+      `已按修改意见调整：${feedback}`,
+    ]
+    node.content.background = node.content.background.includes(feedback)
+      ? node.content.background
+      : `${node.content.background}（已结合意见：${feedback}）`
+  } else {
+    const response = await callDeepSeek(
+      state,
+      [
+        {
+          role: 'system',
+          content: `请根据用户意见修改这一张方法卡。保留“背景、目标结果、有序步骤、Case 验收、克制补全建议”的结构，不添加无关内容。
+当前方法卡：${JSON.stringify(node.content)}
+输出 JSON：{"background":"","objective":"","steps":[{"title":"","text":""}],"cases":[],"supplements":[]}`,
+        },
+        { role: 'user', content: feedback },
+      ],
+      { maxTokens: 16000, thinking: true },
+    )
+    node.content = normalizeDraftContent(response.value, draft.sourceInput || '')
+  }
+  node.content.feedback = feedback
+  draft.updatedAt = now()
+  await persist(state)
+}
+
 function healthResponse(state: StaticState): Health & { runtime: 'static' } {
   return {
     ok: true,
@@ -2385,12 +2776,21 @@ async function handleRequest<T>(
       downloadUrl: item.downloadUrl,
     }))
     try {
+      const isBatchCreate =
+        conversation.mode === 'create' &&
+        (attachments.length > 0 ||
+          displayContent.length > 500)
       const result =
         conversation.mode === 'create'
-          ? await creationMessage(state, conversation, displayContent, {
-              attachments: publicAttachments,
-              modelContent,
-            })
+          ? isBatchCreate
+            ? await batchCreationMessage(state, conversation, displayContent, {
+                attachments: publicAttachments,
+                modelContent,
+              })
+            : await creationMessage(state, conversation, displayContent, {
+                attachments: publicAttachments,
+                modelContent,
+              })
           : conversation.mode === 'ask'
             ? await lookupMessage(state, conversation, content)
             : await checkMessage(state, conversation, content)
@@ -2399,9 +2799,10 @@ async function handleRequest<T>(
         conversation,
         ...(conversation.mode === 'create'
           ? {
-              proposals: (result as any).proposals.map((item: Proposal) =>
+              proposals: ((result as any).proposals || []).map((item: Proposal) =>
                 proposalContext(state, item),
               ),
+              draft: (result as any).draft || null,
             }
           : {}),
       } as T
@@ -2546,6 +2947,53 @@ async function handleRequest<T>(
         rejected: proposalContext(state, rejected),
       })
     }
+  }
+  if (method === 'GET' && pathname === '/api/drafts') {
+    const status = url.searchParams.get('status')
+    return {
+      drafts: state.treeDrafts.filter(
+        (item) => !status || item.status === status,
+      ),
+    } as T
+  }
+  if (method === 'GET' && (match = pathname.match(/^\/api\/drafts\/([^/]+)$/))) {
+    const draft = state.treeDrafts.find((item) => item.id === match![1])
+    if (!draft) throw new StaticHttpError('草稿不存在', 404)
+    return { draft, methods: activeMethods(state) } as T
+  }
+  if (
+    method === 'POST' &&
+    (match = pathname.match(/^\/api\/drafts\/([^/]+)\/structure\/approve$/))
+  ) {
+    const draft = state.treeDrafts.find((item) => item.id === match![1])
+    if (!draft) throw new StaticHttpError('草稿不存在', 404)
+    await approveDraftStructure(state, draft)
+    return { draft, methods: activeMethods(state) } as T
+  }
+  if (
+    method === 'POST' &&
+    (match = pathname.match(/^\/api\/drafts\/([^/]+)\/structure\/revise$/))
+  ) {
+    const draft = state.treeDrafts.find((item) => item.id === match![1])
+    const feedback = asString(body.feedback)
+    if (!draft || !feedback) throw new StaticHttpError('请填写结构修改意见')
+    await reviseDraftStructure(state, draft, feedback)
+    return { draft } as T
+  }
+  if (
+    method === 'POST' &&
+    (match = pathname.match(/^\/api\/drafts\/([^/]+)\/nodes\/([^/]+)\/(approve|revise)$/))
+  ) {
+    const draft = state.treeDrafts.find((item) => item.id === match![1])
+    if (!draft) throw new StaticHttpError('草稿不存在', 404)
+    if (match[3] === 'approve') {
+      await approveDraftNode(state, draft, match[2])
+    } else {
+      const feedback = asString(body.feedback)
+      if (!feedback) throw new StaticHttpError('请填写修改意见')
+      await reviseDraftNode(state, draft, match[2], feedback)
+    }
+    return { draft, methods: activeMethods(state) } as T
   }
   if (method === 'GET' && pathname === '/api/approvals') {
     const decision = url.searchParams.get('decision')

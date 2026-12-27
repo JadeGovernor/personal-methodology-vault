@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
 import { FileSearch, Network, Search, StickyNote, X } from 'lucide-react'
 import type { MethodNode } from '../types'
+import type { DraftTreeNode, TreeDraft } from '../types'
+import { api } from '../api'
 import { MethodGraph } from '../components/MethodGraph'
 import { MethodDetail } from '../components/MethodDetail'
 import { QueryPanel } from '../components/QueryPanel'
+import { TreeDraftWorkspace } from '../components/TreeDraftWorkspace'
 
 type Props = {
   methods: MethodNode[]
@@ -11,6 +14,9 @@ type Props = {
   onSelect: (id: string | null) => void
   onCreateMethod: () => void
   onConversationChanged: () => void
+  activeDraftId: string | null
+  onCloseDraft: () => void
+  onDraftChanged: () => void
 }
 
 type QueryMode = 'ask' | 'check'
@@ -22,9 +28,26 @@ export function KnowledgePage({
   onSelect,
   onCreateMethod,
   onConversationChanged,
+  activeDraftId,
+  onCloseDraft,
+  onDraftChanged,
 }: Props) {
   const [queryMode, setQueryMode] = useState<QueryMode | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>(selectedId ? 'document' : 'graph')
+  const [draft, setDraft] = useState<TreeDraft | null>(null)
+  const [selectedDraftNode, setSelectedDraftNode] = useState<DraftTreeNode | null>(null)
+
+  useEffect(() => {
+    if (!activeDraftId) {
+      setDraft(null)
+      setSelectedDraftNode(null)
+      return
+    }
+    setViewMode('graph')
+    api<{ draft: TreeDraft }>(`/api/drafts/${activeDraftId}`)
+      .then((result) => setDraft(result.draft))
+      .catch(() => setDraft(null))
+  }, [activeDraftId])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -75,6 +98,10 @@ export function KnowledgePage({
           selectedId={selectedId}
           onOpen={openMethod}
           onCreate={onCreateMethod}
+          draft={draft}
+          onDraftOpen={(node) => {
+            setSelectedDraftNode(node)
+          }}
         />
       ) : (
         <MethodDetail
@@ -85,7 +112,7 @@ export function KnowledgePage({
         />
       )}
 
-      <div className="knowledge-command" role="group" aria-label="方法助手">
+      {!draft && <div className="knowledge-command" role="group" aria-label="方法助手">
         <button
           type="button"
           className="command-primary"
@@ -106,7 +133,30 @@ export function KnowledgePage({
           <FileSearch size={16} />
           检查草稿
         </button>
-      </div>
+      </div>}
+
+      {draft && (
+        <TreeDraftWorkspace
+          draft={draft}
+          methods={methods}
+          selectedNode={selectedDraftNode}
+          onSelectNode={setSelectedDraftNode}
+          onChanged={(nextDraft) => {
+            setDraft(nextDraft)
+            if (selectedDraftNode) {
+              setSelectedDraftNode(
+                nextDraft.nodes.find((node) => node.id === selectedDraftNode.id) || null,
+              )
+            }
+            onDraftChanged()
+          }}
+          onClose={() => {
+            setDraft(null)
+            setSelectedDraftNode(null)
+            onCloseDraft()
+          }}
+        />
+      )}
 
       {queryMode && (
         <div

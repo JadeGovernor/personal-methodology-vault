@@ -29,6 +29,7 @@ export default function App() {
   const [health, setHealth] = useState<Health | null>(null)
   const [methods, setMethods] = useState<MethodNode[]>([])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [bootError, setBootError] = useState('')
@@ -154,10 +155,21 @@ export default function App() {
             onSelect={setSelectedNodeId}
             onCreateMethod={() => navigate('create')}
             onConversationChanged={runChanged}
+            activeDraftId={activeDraftId}
+            onCloseDraft={() => setActiveDraftId(null)}
+            onDraftChanged={runChanged}
           />
         )}
         {view === 'create' && (
-          <CreatePage methods={methods} onDataChanged={runChanged} onNotify={notify} />
+          <CreatePage
+            methods={methods}
+            onDataChanged={runChanged}
+            onNotify={notify}
+            onOpenDraft={(draftId) => {
+              setActiveDraftId(draftId)
+              navigate('knowledge')
+            }}
+          />
         )}
         {view === 'history' && <HistoryPage onFocusNode={focusNode} />}
         {view === 'approvals' && (
