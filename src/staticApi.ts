@@ -106,6 +106,7 @@ let dbPromise: Promise<IDBDatabase> | null = null
 let syncPromise: Promise<SyncSettings> | null = null
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let syncRunning: Promise<void> | null = null
+let autoSyncStarted = false
 
 function openDatabase() {
   if (!dbPromise) {
@@ -181,7 +182,10 @@ async function getState() {
     })
     void statePromise.then(async () => {
       const settings = await getSyncSettings()
-      if (settings.deviceToken) scheduleSync(50)
+      if (settings.deviceToken) {
+        startAutoSync()
+        scheduleSync(50)
+      }
     })
   }
   return statePromise
@@ -234,6 +238,20 @@ function scheduleSync(delay = 900) {
     syncTimer = null
     void syncNow().then(() => window.dispatchEvent(new Event('method-vault-sync')))
   }, delay)
+}
+
+function startAutoSync() {
+  if (autoSyncStarted || typeof window === 'undefined') return
+  autoSyncStarted = true
+  const pull = () => {
+    if (document.visibilityState !== 'visible' || syncRunning) return
+    void syncNow()
+      .then(() => window.dispatchEvent(new Event('method-vault-sync')))
+      .catch(() => undefined)
+  }
+  window.setInterval(pull, 10000)
+  window.addEventListener('focus', pull)
+  document.addEventListener('visibilitychange', pull)
 }
 
 function mergeRecords<T extends { id: string }>(
@@ -2250,6 +2268,7 @@ async function handleRequest<T>(
         lastRevision: 0,
       }
       await saveSyncSettings(settings)
+      startAutoSync()
       await syncNow()
       return {
         status: {
