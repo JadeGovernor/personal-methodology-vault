@@ -1,6 +1,42 @@
-.graph-edges line.is-draft-edge {
+.graph-edges path.is-draft-edge {
   stroke: #4b9d71;
   stroke-dasharray: 7 6;
+}
+
+.graph-edges .layer-guide {
+  stroke: rgba(64, 118, 87, 0.16);
+  stroke-width: 1;
+  stroke-dasharray: 3 7;
+}
+
+.graph-edges marker path {
+  fill: #7ca58f;
+  stroke: none;
+}
+
+.graph-layer-headers {
+  position: absolute;
+  z-index: 4;
+  top: 13px;
+  right: 0;
+  left: 0;
+  height: 30px;
+  pointer-events: none;
+}
+
+.graph-layer-headers span {
+  position: absolute;
+  top: 0;
+  padding: 5px 10px;
+  border: 1px solid rgba(44, 120, 80, 0.14);
+  border-radius: 7px;
+  color: #397057;
+  background: linear-gradient(180deg, #f9fffb, #e7f4ec);
+  box-shadow: 0 3px 9px rgba(35, 103, 68, 0.07);
+  font-size: 9px;
+  font-weight: 650;
+  white-space: nowrap;
+  transform: translateX(-50%);
 }
 
 .draft-tree-node {

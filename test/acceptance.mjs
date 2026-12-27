@@ -548,6 +548,16 @@ try {
     (await freshPage.getByTestId('view-graph').getAttribute('aria-selected')) === 'true',
     '知识页首次打开应默认显示树状图',
   )
+  const layerLabels = await freshPage.locator('.graph-layer-headers span').allInnerTexts()
+  check(
+    layerLabels.includes('第一层') &&
+      layerLabels.includes('第二层'),
+    `树图顶部应标明层级，实际为：${layerLabels.join('、')}`,
+  )
+  check(
+    (await freshPage.locator('.graph-edges > path').first().getAttribute('d')).includes(' V '),
+    '树图连接线应使用水平、垂直折线',
+  )
   const zoomBefore = await freshPage.locator('.graph-controls span').innerText()
   await freshPage.locator('.graph-controls button').first().click()
   const zoomAfter = await freshPage.locator('.graph-controls span').innerText()

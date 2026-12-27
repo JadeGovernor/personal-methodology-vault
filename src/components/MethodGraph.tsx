@@ -34,8 +34,7 @@ type PositionedNode = {
 type Transform = { x: number; y: number; scale: number }
 
 const RADII = [38, 21, 14, 10]
-const ROOT_EDGE_LENGTHS = [65, 195, 350]
-const BRANCH_EDGE_LENGTHS = [124, 156, 188]
+const LAYER_GAP = 280
 const Y_GAP = 42
 
 export function MethodGraph({
@@ -101,31 +100,15 @@ export function MethodGraph({
     let row = 0
 
     const radiusFor = (depth: number) => RADII[Math.min(depth, RADII.length - 1)]
-    const visit = (
-      node: MethodNode,
-      depth: number,
-      x: number,
-      incomingLength: number,
-    ): PositionedNode => {
+    const visit = (node: MethodNode, depth: number): PositionedNode => {
       const children = collapsed.has(node.id) ? [] : byParent.get(node.id) || []
-      const isDraft = draftByGraphId.has(node.id)
+      const x = 76 + depth * LAYER_GAP
       let y: number
       if (!children.length) {
         y = 64 + row * (94 + Y_GAP)
         row += 1
       } else {
-        const childPositions = children.map((child, childIndex) => {
-          const lengths = depth === 0 ? ROOT_EDGE_LENGTHS : BRANCH_EDGE_LENGTHS
-          const edgeLength = lengths[childIndex % lengths.length]
-          const isChildDraft = draftByGraphId.has(child.id)
-          const childHalf = isChildDraft ? 56 : radiusFor(depth + 1)
-          return visit(
-            child,
-            depth + 1,
-            x + (isDraft ? 56 : radiusFor(depth)) + edgeLength + childHalf,
-            edgeLength,
-          )
-        })
+        const childPositions = children.map((child) => visit(child, depth + 1))
         y =
           (childPositions[0].y +
             childPositions[childPositions.length - 1].y) /
@@ -138,7 +121,7 @@ export function MethodGraph({
         y,
         radius: radiusFor(depth),
         childCount: byParent.get(node.id)?.length || 0,
-        incomingLength,
+        incomingLength: 0,
         draftNode: draftByGraphId.get(node.id) || null,
       }
       nodes.push(positioned)
@@ -150,12 +133,18 @@ export function MethodGraph({
       return positioned
     }
 
-    for (const root of byParent.get(null) || []) visit(root, 0, 64, 0)
+    for (const root of byParent.get(null) || []) visit(root, 0)
     const width =
       Math.max(...nodes.map((item) => item.x + (item.draftNode ? 56 : item.radius)), 64) + 80
     const height =
       Math.max(...nodes.map((item) => item.y + (item.draftNode ? 22 : item.radius) + 42), 64) + 50
-    return { nodes, edges, width, height }
+    const layers = [...new Set(nodes.map((item) => item.depth))]
+      .sort((a, b) => a - b)
+      .map((depth) => ({
+        depth,
+        x: Math.min(...nodes.filter((item) => item.depth === depth).map((item) => item.x)),
+      }))
+    return { nodes, edges, width, height, layers }
   }, [methods, collapsed, draft])
 
   const fit = () => {
@@ -306,16 +295,43 @@ export function MethodGraph({
             height={layout.height}
             aria-hidden="true"
           >
-            {layout.edges.map(({ from, to }) => (
+            <defs>
+              <marker
+                id="graph-arrow"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 Z" />
+              </marker>
+            </defs>
+            {layout.layers.map((layer) => (
               <line
-                key={`${from.node.id}-${to.node.id}`}
-                className={cn((from.draftNode || to.draftNode) && 'is-draft-edge')}
-                x1={from.x + (from.draftNode ? 56 : from.radius)}
-                y1={from.y}
-                x2={to.x - (to.draftNode ? 56 : to.radius)}
-                y2={to.y}
+                key={`guide-${layer.depth}`}
+                className="layer-guide"
+                x1={layer.x}
+                x2={layer.x}
+                y1={0}
+                y2={layout.height}
               />
             ))}
+            {layout.edges.map(({ from, to }) => {
+              const startX = from.x + (from.draftNode ? 56 : from.radius)
+              const endX = to.x - (to.draftNode ? 56 : to.radius)
+              const middleX =
+                from.depth === to.depth ? to.x : from.x + (to.x - from.x) * 0.52
+              return (
+                <path
+                  key={`${from.node.id}-${to.node.id}`}
+                  className={cn((from.draftNode || to.draftNode) && 'is-draft-edge')}
+                  d={`M ${startX} ${from.y} H ${middleX} V ${to.y} H ${endX}`}
+                  markerEnd="url(#graph-arrow)"
+                />
+              )
+            })}
           </svg>
 
           {layout.nodes.map((item) => {
@@ -415,6 +431,17 @@ export function MethodGraph({
               </div>
             )
           })}
+        </div>
+
+        <div className="graph-layer-headers" aria-hidden="true">
+          {layout.layers.map((layer) => (
+            <span
+              key={layer.depth}
+              style={{ left: transform.x + layer.x * transform.scale }}
+            >
+              第{['一', '二', '三', '四', '五', '六'][layer.depth] || layer.depth + 1}层
+            </span>
+          ))}
         </div>
 
         <div className="graph-controls" aria-label="树图缩放">
